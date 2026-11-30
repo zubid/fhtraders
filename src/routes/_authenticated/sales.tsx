@@ -5,7 +5,6 @@ import { toast } from "sonner";
 import { Plus, Trash2, Eye, Printer, HandCoins, Pencil, RotateCcw } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { PageHeader } from "@/components/app/PageHeader";
-import { ConfirmDialog } from "@/components/app/ConfirmDialog";
 import { ReturnDialog } from "@/components/app/ReturnDialog";
 import { PaymentStatusBadge } from "@/components/app/PaymentStatusBadge";
 import { ReceivePaymentDialog } from "@/components/app/ReceivePaymentDialog";
@@ -35,6 +34,8 @@ function SalesPage() {
   const [to, setTo] = useState("");
   const [status, setStatus] = useState("all");
   const [toDelete, setToDelete] = useState<any>(null);
+  const [archivePassword, setArchivePassword] = useState("");
+  const [archiveReason, setArchiveReason] = useState("");
   const [view, setView] = useState<any>(null);
   const [returnFor, setReturnFor] = useState<any>(null);
   const [pay, setPay] = useState<any>(null);
@@ -76,12 +77,14 @@ function SalesPage() {
 
   const del = useMutation({
     mutationFn: async (id: string) => {
-      const { error } = await (supabase.rpc as any)("archive_sale", { p_sale_id: id, p_reason: "Archived from Sales screen" });
+      const { error } = await (supabase.rpc as any)("archive_sale", { p_sale_id: id, p_reason: archiveReason.trim(), p_password: archivePassword });
       if (error) throw error;
     },
     onSuccess: () => {
       qc.invalidateQueries();
       setToDelete(null);
+      setArchivePassword("");
+      setArchiveReason("");
       toast.success("Sale archived. Audit history preserved.");
     },
     onError: (e: Error) => toast.error(e.message),
@@ -207,13 +210,15 @@ function SalesPage() {
 
       {returnFor && <ReturnDialog open={!!returnFor} onOpenChange={(v)=>!v&&setReturnFor(null)} record={returnFor} kind="sale" />}
 
-      <ConfirmDialog
-        open={!!toDelete}
-        onOpenChange={(v) => !v && setToDelete(null)}
-        title="Delete sale?"
-        description="This archives the invoice instead of physically deleting it. Any return/audit history is preserved, and only stock still outstanding on the invoice is restored."
-        onConfirm={() => toDelete && del.mutate(toDelete.id)}
-      />
+      <Dialog open={!!toDelete} onOpenChange={(v) => { if (!v && !del.isPending) { setToDelete(null); setArchivePassword(""); setArchiveReason(""); } }}>
+        <DialogContent>
+          <DialogHeader><DialogTitle>Archive sale {toDelete?.invoice_no}?</DialogTitle></DialogHeader>
+          <p className="text-sm text-muted-foreground">Restores outstanding stock and preserves audit history. Linked payments must be resolved first.</p>
+          <Input placeholder="Reason" value={archiveReason} onChange={(e) => setArchiveReason(e.target.value)} />
+          <Input type="password" placeholder="Authorization password" value={archivePassword} onChange={(e) => setArchivePassword(e.target.value)} />
+          <Button variant="destructive" disabled={del.isPending || !archiveReason.trim() || !archivePassword} onClick={() => toDelete && del.mutate(toDelete.id)}>{del.isPending ? "Archiving..." : "Archive sale"}</Button>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
