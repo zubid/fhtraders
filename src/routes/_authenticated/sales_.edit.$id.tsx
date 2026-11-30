@@ -120,7 +120,7 @@ function EditSale() {
     ? Math.max(0, Math.min(100, Number(discountValue) || 0)) * subtotal / 100
     : Math.max(0, Number(discountValue) || 0);
   const grandTotal = Math.max(0, subtotal - discount + tax);
-  const hasOverstock = lines.some((l) => l.quantity > l.stock);
+  const hasOverstock = lines.some((l) => l.quantity > l.stock && l.quantity > Number(sale?.sale_items?.find((it: any) => it.product_id === l.product_id)?.quantity ?? 0));
   const receivedAmount = Number(sale?.amount_received ?? 0);
   const storedGrandTotal = Number(sale?.grand_total ?? 0);
   const balanceDue = Math.max(0, storedGrandTotal - receivedAmount);
@@ -137,22 +137,22 @@ function EditSale() {
       if (hasOverstock) throw new Error("One or more items exceed available stock.");
       if (restaurantId !== sale?.restaurant_id && receivedAmount > 0) throw new Error("Cannot change restaurant after payments have been received.");
       if (grandTotal + 0.005 < receivedAmount) throw new Error("Sale total cannot be less than amount already received. Reconcile payments first.");
-      const { error: dErr } = await supabase.from("sale_items").delete().eq("sale_id", id);
-      if (dErr) throw dErr;
-      const { error: uErr } = await supabase.from("sales").update({
-        restaurant_id: restaurantId, sale_date: date,
-        subtotal, discount, tax, grand_total: grandTotal, notes: notes || null,
-      }).eq("id", id);
-      if (uErr) throw uErr;
-      const items = lines.map((l) => ({
-        sale_id: id, product_id: l.product_id,
-        quantity: l.quantity, unit_price: l.unit_price, line_total: l.quantity * l.unit_price,
-      }));
-      const { error: iErr } = await supabase.from("sale_items").insert(items);
-      if (iErr) throw iErr;
-      const { data: saved } = await supabase.from("sale_items").select("quantity,cost_price").eq("sale_id", id);
-      const totalCost = (saved ?? []).reduce((s, x) => s + Number(x.quantity) * Number(x.cost_price), 0);
-      await supabase.from("sales").update({ total_cost: totalCost }).eq("id", id);
+      if (!sale || sale.source !== "manual" || sale.is_voided) throw new Error("Only active manual sales can be edited.");
+      const expectedItems = (sale.sale_items ?? []).map((it: any) => ({
+        id: it.id, product_id: it.product_id, quantity: Number(it.quantity), unit_price: Number(it.unit_price),
+      })).sort((a: any, b: any) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+      const { error } = await (supabase as any).rpc("edit_manual_sale_atomic", {
+        p_sale_id: id, p_restaurant_id: restaurantId, p_sale_date: date,
+        p_discount: discount, p_tax: tax, p_notes: notes || null,
+        p_items: lines.map(l => ({ product_id: l.product_id, quantity: l.quantity, unit_price: l.unit_price })),
+        p_expected_items: expectedItems,
+        p_expected_header: {
+          restaurant_id: sale.restaurant_id, sale_date: sale.sale_date,
+          discount: sale.discount, tax: sale.tax, notes: sale.notes,
+          grand_total: sale.grand_total, amount_received: sale.amount_received,
+        },
+      });
+      if (error) throw error;
     },
     onSuccess: () => { qc.invalidateQueries(); toast.success("Sale updated"); allowNavigation(); navigate({ to: "/sales" }); },
     onError: (e: Error) => toast.error(e.message),
@@ -163,7 +163,7 @@ function EditSale() {
   return (
     <div>
       <Button variant="ghost" size="sm" asChild className="mb-2"><Link to="/sales"><ArrowLeft className="mr-1 h-4 w-4" />Back</Link></Button>
-      <PageHeader title={`Edit Sale ${sale?.invoice_no ?? ""}`} description="Modify items or details. Stock will be recalculated." />
+      <PageHeader title={`Edit Sale ${sale?.invoice_no ?? ""}`} description="Modify items or details. Only quantity changes affect stock." />
       <div className="grid gap-4 lg:grid-cols-3">
         <Card className="lg:col-span-2">
           <CardHeader><CardTitle className="text-base">Items</CardTitle></CardHeader>
