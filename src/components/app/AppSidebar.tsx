@@ -40,6 +40,7 @@ const mainItems = [
   { title: "Get Desktop App", url: "/desktop-download", icon: Download },
   { title: "Sales", url: "/sales", icon: Receipt },
   { title: "Payments", url: "/payments", icon: HandCoins, adminOnly: true },
+  { title: "Supplier Payments", url: "/supplier-payments", icon: HandCoins, adminOnly: true },
   { title: "Expenses", url: "/expenses", icon: Wallet, adminOnly: true },
   { title: "Stock", url: "/stock", icon: Boxes },
 ];
