@@ -53,7 +53,7 @@ function RestaurantsPage() {
   const { data: sales } = useQuery({
     queryKey: ["sales-balances"],
     queryFn: async () =>
-      (await supabase.from("sales").select("restaurant_id,grand_total,amount_received")).data ?? [],
+      (await supabase.from("sales").select("restaurant_id,grand_total,amount_received").eq("is_voided", false)).data ?? [],
   });
 
   const balances = useMemo(() => {
