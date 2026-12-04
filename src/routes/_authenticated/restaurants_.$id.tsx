@@ -54,6 +54,7 @@ function RestaurantProfile() {
         .from("sales")
         .select("*, sale_items(quantity, line_total, unit_price, products(name, unit, categories(name)))")
         .eq("restaurant_id", id)
+        .eq("is_voided", false)
         .order("sale_date", { ascending: false });
       if (error) throw error;
       return data;
