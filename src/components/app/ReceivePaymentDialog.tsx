@@ -44,11 +44,12 @@ export function ReceivePaymentDialog({
     queryKey: ["unpaid-sales", restaurantId],
     enabled: open && !!restaurantId,
     queryFn: async () => {
-      if (desktop) return ((await getDesktopPaymentData())?.sales ?? []).filter((s:any)=>s.restaurant_id===restaurantId).map((s:any)=>({...s,payment_status:Number(s.amount_received)>=Number(s.grand_total)?"paid":Number(s.amount_received)>0?"partial":"unpaid"}));
+      if (desktop) return ((await getDesktopPaymentData())?.sales ?? []).filter((s:any)=>s.restaurant_id===restaurantId && !s.is_voided).map((s:any)=>({...s,payment_status:Number(s.amount_received)>=Number(s.grand_total)?"paid":Number(s.amount_received)>0?"partial":"unpaid"}));
       const { data, error } = await supabase
         .from("sales")
         .select("id, invoice_no, grand_total, amount_received, sale_date, payment_status")
         .eq("restaurant_id", restaurantId)
+        .eq("is_voided", false)
         .order("sale_date", { ascending: true });
       if (error) throw error;
       return data;
