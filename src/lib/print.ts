@@ -140,7 +140,8 @@ export function printStatement(opts: {
   sales: any[];
   payments: any[];
 }) {
-  const { restaurant, sales, payments } = opts;
+  const { restaurant, payments } = opts;
+  const sales = (opts.sales ?? []).filter((s) => !s.is_voided);
   const events = [
     ...(sales ?? []).map((s) => ({ date: s.sale_date, type: "Invoice", ref: s.invoice_no, debit: Number(s.grand_total), credit: 0 })),
     ...(payments ?? []).map((p: any) => ({ date: p.payment_date, type: "Payment", ref: p.sales?.invoice_no ?? "On account", debit: 0, credit: Number(p.amount) })),
