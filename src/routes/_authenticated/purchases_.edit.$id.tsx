@@ -188,24 +188,15 @@ function EditPurchase() {
       if (!historicallyOverpaid && grandTotal + 0.001 < alreadyPaid) {
         throw new Error("Grand Total cannot be lower than the amount already paid.");
       }
-      // Reverse & delete existing items (triggers restock)
-      const { error: dErr } = await supabase.from("purchase_items").delete().eq("purchase_id", id);
-      if (dErr) throw dErr;
-      // Update purchase
-      const { error: uErr } = await (supabase.from("purchases") as any).update({
-        supplier_id: supplierId || null,
-        purchase_date: date,
-        grand_total: grandTotal,
-        notes: notes || null,
-      }).eq("id", id);
-      if (uErr) throw uErr;
-      // Insert new items (triggers restock)
-      const items = lines.map((l) => ({
-        purchase_id: id, product_id: l.product_id,
-        quantity: l.quantity, unit_price: l.unit_price, line_total: l.quantity * l.unit_price,
-      }));
-      const { error: iErr } = await supabase.from("purchase_items").insert(items);
-      if (iErr) throw iErr;
+      if (!isAdmin || !purchase) throw new Error("Administrator required to edit purchases.");
+      const { purchase_items, ...header } = purchase;
+      const expected = (purchase_items ?? []).map((i: any) => ({id:i.id, product_id:i.product_id, quantity:Number(i.quantity), unit_price:Number(i.unit_price)})).sort((a:any,b:any)=>a.id.localeCompare(b.id));
+      const { error } = await (supabase.rpc as any)("edit_purchase_atomic", {
+        p_id:id, p_supplier:supplierId, p_date:date, p_notes:notes || null,
+        p_items:lines.map(l=>({product_id:l.product_id,quantity:l.quantity,unit_price:l.unit_price})),
+        p_expected:expected, p_header:header
+      });
+      if (error) throw error;
     },
     onSuccess: () => { qc.invalidateQueries(); toast.success("Purchase updated"); allowNavigation(); navigate({ to: "/purchases" }); },
     onError: (e: Error) => toast.error(e.message),
@@ -230,7 +221,7 @@ function EditPurchase() {
               <TableHeader><TableRow><TableHead>Product</TableHead><TableHead>Qty</TableHead><TableHead>Unit Price</TableHead><TableHead className="text-right">Total</TableHead><TableHead></TableHead></TableRow></TableHeader>
               <TableBody>
                 {lines.map((l, i) => (
-                  <TableRow key={l.product_id}>
+                  <TableRow key={`${l.product_id}-${i}`}>
                     <TableCell className="font-medium">{l.name}<span className="ml-1 text-xs text-muted-foreground">({l.unit})</span></TableCell>
                     <TableCell><Input type="number" min="0" step="any" className="w-24" value={l.quantity} onChange={(e) => updateLine(i, { quantity: +e.target.value })} /></TableCell>
                     <TableCell><Input type="number" min="0" step="0.01" className="w-28" value={l.unit_price} onChange={(e) => updateLine(i, { unit_price: +e.target.value })} /></TableCell>
@@ -258,7 +249,7 @@ function EditPurchase() {
             <div className="flex items-center justify-between border-t border-border pt-4 text-lg font-bold">
               <span>Grand Total</span><span>{formatCurrency(grandTotal)}</span>
             </div>
-            <Button className="w-full" onClick={() => save.mutate()} disabled={save.isPending}>
+            <Button className="w-full" onClick={() => save.mutate()} disabled={save.isPending || !isAdmin || !purchase}>
               {save.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}Update Purchase
             </Button>
           </CardContent>
