@@ -6,7 +6,7 @@ import { Plus, Pencil, Trash2, Search, ExternalLink } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { PageHeader } from "@/components/app/PageHeader";
 import { ConfirmDialog } from "@/components/app/ConfirmDialog";
-import { saleBalance } from "@/lib/credit";
+import { restaurantOutstandingBalances, fetchRestaurantBalanceSales } from "@/lib/credit";
 import { formatCurrency } from "@/lib/format";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -50,20 +50,12 @@ function RestaurantsPage() {
     },
   });
 
-  const { data: sales } = useQuery({
-    queryKey: ["sales-balances"],
-    queryFn: async () =>
-      (await supabase.from("sales").select("restaurant_id,grand_total,amount_received").eq("is_voided", false)).data ?? [],
+  const { data: sales, isLoading: balancesLoading, isError: balancesError } = useQuery({
+    queryKey: ["sales-balances", "cloud"],
+    queryFn: fetchRestaurantBalanceSales,
   });
 
-  const balances = useMemo(() => {
-    const map = new Map<string, number>();
-    (sales ?? []).forEach((s: any) => {
-      if (!s.restaurant_id) return;
-      map.set(s.restaurant_id, (map.get(s.restaurant_id) ?? 0) + saleBalance(s));
-    });
-    return map;
-  }, [sales]);
+  const balances = useMemo(() => restaurantOutstandingBalances(sales ?? []), [sales]);
 
   const filtered = useMemo(
     () =>
@@ -134,8 +126,10 @@ function RestaurantsPage() {
             Outstanding only
           </Button>
         </div>
-        {isLoading ? (
+        {isLoading || balancesLoading ? (
           <div className="space-y-2">{Array.from({ length: 4 }).map((_, i) => <Skeleton key={i} className="h-12 w-full" />)}</div>
+        ) : balancesError ? (
+          <p className="py-12 text-center text-destructive">Could not load restaurant balances. Please refresh and try again.</p>
         ) : filtered.length === 0 ? (
           <div className="py-12 text-center text-muted-foreground">No restaurants found.</div>
         ) : (
