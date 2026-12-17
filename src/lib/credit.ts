@@ -24,6 +24,45 @@ export function saleBalance(s: { grand_total: number; amount_received: number })
   return Math.max(0, Number(s.grand_total) - Number(s.amount_received));
 }
 
+type RestaurantBalanceSale = {
+  restaurant_id: string | null;
+  grand_total: number;
+  amount_received: number;
+  is_voided?: boolean | number | null;
+};
+
+/** Match the restaurant profile: net invoice balances per account, excluding voided sales.
+ * Clamp only after applying credits across all active invoices, not invoice by invoice.
+ */
+export function restaurantOutstandingBalances(sales: readonly RestaurantBalanceSale[]): Map<string, number> {
+  const totals = new Map<string, { billed: number; received: number }>();
+  for (const sale of sales) {
+    if (!sale.restaurant_id || sale.is_voided) continue;
+    const total = totals.get(sale.restaurant_id) ?? { billed: 0, received: 0 };
+    total.billed += Number(sale.grand_total);
+    total.received += Number(sale.amount_received);
+    totals.set(sale.restaurant_id, total);
+  }
+  return new Map([...totals].map(([id, total]) => [id, Math.max(0, total.billed - total.received)]));
+}
+
+/** Read every active restaurant invoice rather than relying on the API row limit. */
+export async function fetchRestaurantBalanceSales(): Promise<RestaurantBalanceSale[]> {
+  const sales: RestaurantBalanceSale[] = [];
+  const pageSize = 500;
+  for (let offset = 0; ; offset += pageSize) {
+    const { data, error } = await supabase.from("sales")
+      .select("id,restaurant_id,grand_total,amount_received,is_voided")
+      .eq("is_voided", false)
+      .not("restaurant_id", "is", null)
+      .order("id")
+      .range(offset, offset + pageSize - 1);
+    if (error) throw error;
+    sales.push(...(data ?? []));
+    if (!data || data.length < pageSize) return sales;
+  }
+}
+
 /**
  * Distribute a received amount across sales.
  * If preferSaleId is provided, that sale is paid first, remainder flows FIFO (oldest first).
