@@ -6,6 +6,7 @@ import { ArrowLeft, Plus, Trash2, Loader2 } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { useUnsavedChangesGuard } from "@/hooks/useUnsavedChangesGuard";
 import { PageHeader } from "@/components/app/PageHeader";
+import { purchaseCostOutliers, confirmPurchaseCostOutliers } from "@/lib/purchase-cost-check";
 import { formatCurrency } from "@/lib/format";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -48,9 +49,9 @@ function NewPurchase() {
       ((await (supabase.from("vault_users" as any) as any).select("id,name").eq("is_active", true).eq("vault_type", "business_cash").order("name")).data ?? []) as any[],
   });
   const { data: products } = useQuery({
-    queryKey: ["products-picker"],
+    queryKey: ["products-picker", "purchase-cost-aware"],
     queryFn: async () => desktop ? (await getDesktopPurchaseData())?.products ?? [] :
-      (await supabase.from("products").select("id,name,unit,sku,current_stock,categories(name)").order("name")).data ?? [],
+      (await supabase.from("products").select("id,name,unit,sku,current_stock,avg_cost,categories(name)").order("name")).data ?? [],
   });
 
   const addLine = (p: { id: string; name: string; unit: string }) => {
@@ -75,8 +76,9 @@ function NewPurchase() {
       if (!supplierId && !newSupplier.trim()) throw new Error("Select a supplier or enter a new supplier name.");
       if (!date) throw new Error("Select a purchase date before saving.");
       if (lines.length === 0) throw new Error("Add at least one product.");
-      if (lines.some((line) => line.quantity <= 0)) throw new Error("Quantity must be greater than zero for every item.");
-      if (lines.some((line) => line.unit_price <= 0)) throw new Error("Unit price must be greater than zero for every item.");
+      if (lines.some((line) => !Number.isFinite(line.quantity) || line.quantity <= 0)) throw new Error("Quantity must be greater than zero for every item.");
+      if (lines.some((line) => !Number.isFinite(line.unit_price) || line.unit_price <= 0)) throw new Error("Unit price must be greater than zero for every item.");
+      if (!confirmPurchaseCostOutliers(purchaseCostOutliers(lines, products ?? []))) throw new Error("Purchase not saved — review unit and price.");
       const activeSplits = splits.filter((s) => Number(s.amount) > 0);
       if (activeSplits.some((split) => !split.vault_user_id)) throw new Error("Select the Vault User that paid this amount.");
       if (activeSplits.some((split) => !split.method)) throw new Error("Select a Payment Method for every payment.");

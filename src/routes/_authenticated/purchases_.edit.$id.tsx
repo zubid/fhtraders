@@ -6,6 +6,7 @@ import { AlertTriangle, ArrowLeft, Trash2, Loader2 } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { useUnsavedChangesGuard } from "@/hooks/useUnsavedChangesGuard";
 import { PageHeader } from "@/components/app/PageHeader";
+import { purchaseCostOutliers, confirmPurchaseCostOutliers } from "@/lib/purchase-cost-check";
 import { formatCurrency, formatDate } from "@/lib/format";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -50,9 +51,9 @@ function EditPurchase() {
     queryFn: async () => (await supabase.from("suppliers").select("id,name").order("name")).data ?? [],
   });
   const { data: products } = useQuery({
-    queryKey: ["products-picker"],
+    queryKey: ["products-picker", "purchase-cost-aware"],
     queryFn: async () =>
-      (await supabase.from("products").select("id,name,unit,sku,current_stock,categories(name)").order("name")).data ?? [],
+      (await supabase.from("products").select("id,name,unit,sku,current_stock,avg_cost,categories(name)").order("name")).data ?? [],
   });
 
   const { data: purchase, isLoading } = useQuery({
@@ -179,8 +180,8 @@ function EditPurchase() {
       if (!supplierId) throw new Error("Select a supplier before updating this purchase.");
       if (!date) throw new Error("Select a purchase date before updating.");
       if (lines.length === 0) throw new Error("Add at least one product.");
-      if (lines.some((line) => line.quantity <= 0)) throw new Error("Quantity must be greater than zero for every item.");
-      if (lines.some((line) => line.unit_price <= 0)) throw new Error("Unit price must be greater than zero for every item.");
+      if (lines.some((line) => !Number.isFinite(line.quantity) || line.quantity <= 0)) throw new Error("Quantity must be greater than zero for every item.");
+      if (lines.some((line) => !Number.isFinite(line.unit_price) || line.unit_price <= 0)) throw new Error("Unit price must be greater than zero for every item.");
       if (hasRecordedPayments && supplierId !== purchase.supplier_id) throw new Error("Supplier cannot be changed after payments have been recorded.");
       if (historicallyOverpaid && grandTotal + 0.001 < storedGrandTotal) {
         throw new Error("Grand Total cannot be lower than its current value while this Purchase requires reconciliation.");
@@ -189,6 +190,8 @@ function EditPurchase() {
         throw new Error("Grand Total cannot be lower than the amount already paid.");
       }
       if (!isAdmin || !purchase) throw new Error("Administrator required to edit purchases.");
+      const outliers = purchaseCostOutliers(lines, products ?? [], (purchase.purchase_items ?? []).map((i: any) => ({product_id:i.product_id,unit_price:Number(i.unit_price)})));
+      if (!confirmPurchaseCostOutliers(outliers)) throw new Error("Purchase not saved — review unit and price.");
       const { purchase_items, ...header } = purchase;
       const expected = (purchase_items ?? []).map((i: any) => ({id:i.id, product_id:i.product_id, quantity:Number(i.quantity), unit_price:Number(i.unit_price)})).sort((a:any,b:any)=>a.id.localeCompare(b.id));
       const { error } = await (supabase.rpc as any)("edit_purchase_atomic", {
