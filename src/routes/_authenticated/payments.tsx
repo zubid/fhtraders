@@ -9,7 +9,7 @@ import { ConfirmDialog } from "@/components/app/ConfirmDialog";
 import { ReceivePaymentDialog } from "@/components/app/ReceivePaymentDialog";
 import { EditPaymentDialog } from "@/components/app/EditPaymentDialog";
 import { useAuth } from "@/hooks/useAuth";
-import { restaurantOutstandingBalances, fetchRestaurantBalanceSales, deletePayment, METHOD_LABELS } from "@/lib/credit";
+import { restaurantOutstandingBalances, fetchCloudRestaurantBalances, fetchAllPages, deletePayment, METHOD_LABELS } from "@/lib/credit";
 import { formatCurrency, formatDate } from "@/lib/format";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -53,9 +53,11 @@ function PaymentsPage() {
     queryFn: async () => desktop ? (await getDesktopPaymentData())?.vaults ?? [] : ((await (supabase.from("vault_users" as any) as any).select("id,name").order("name")).data ?? []) as any[],
   });
 
-  const { data: sales, isLoading: balancesLoading, isError: balancesError } = useQuery({
-    queryKey: ["sales-balances", desktop ? "desktop" : "cloud"],
-    queryFn: async () => desktop ? (await getDesktopPaymentData())?.sales ?? [] : fetchRestaurantBalanceSales(),
+  const { data: balances, isLoading: balancesLoading, isError: balancesError } = useQuery({
+    queryKey: ["sales-balances", desktop ? "desktop-ledger" : "cloud-ledger"],
+    queryFn: async () => desktop
+      ? restaurantOutstandingBalances((await getDesktopPaymentData())?.sales ?? [])
+      : fetchCloudRestaurantBalances(),
   });
 
   const { data: payments, isLoading } = useQuery({
@@ -63,20 +65,20 @@ function PaymentsPage() {
     queryFn: async () => {
       const local = desktop ? await getLocalRestaurantPayments() : [];
       if (desktop && !navigator.onLine) return local;
-      const { data, error } = await supabase
-        .from("payments").select("*, restaurants(name), sales(invoice_no), vault_users(name)")
-        .order("payment_date", { ascending: false }).order("created_at", { ascending: false });
-      if (error) { if (desktop) return local; throw error; }
-      return [...local.filter((p:any)=>p.sync_status!=="synced"), ...(data ?? [])] as any[];
+      try {
+        const data = await fetchAllPages<any>((from, to) => supabase
+          .from("payments").select("*, restaurants(name), sales(invoice_no), vault_users(name)")
+          .order("payment_date", { ascending: false }).order("created_at", { ascending: false })
+          .order("id", { ascending: false }).range(from, to));
+        return [...local.filter((p:any)=>p.sync_status!=="synced"), ...data] as any[];
+      } catch (error) { if (desktop) return local; throw error; }
     },
   });
-
-  const balances = useMemo(() => restaurantOutstandingBalances(sales ?? []), [sales]);
 
   const outstandingRestaurants = useMemo(
     () =>
       (restaurants ?? [])
-        .map((r: any) => ({ ...r, balance: balances.get(r.id) ?? 0 }))
+        .map((r: any) => ({ ...r, balance: balances?.get(r.id) ?? 0 }))
         .filter((r: any) => r.balance > 0.001)
         .sort((a: any, b: any) => b.balance - a.balance),
     [restaurants, balances],

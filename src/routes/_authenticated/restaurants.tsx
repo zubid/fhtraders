@@ -6,7 +6,7 @@ import { Plus, Pencil, Trash2, Search, ExternalLink } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { PageHeader } from "@/components/app/PageHeader";
 import { ConfirmDialog } from "@/components/app/ConfirmDialog";
-import { restaurantOutstandingBalances, fetchRestaurantBalanceSales } from "@/lib/credit";
+import { fetchCloudRestaurantBalances } from "@/lib/credit";
 import { formatCurrency } from "@/lib/format";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -50,19 +50,17 @@ function RestaurantsPage() {
     },
   });
 
-  const { data: sales, isLoading: balancesLoading, isError: balancesError } = useQuery({
-    queryKey: ["sales-balances", "cloud"],
-    queryFn: fetchRestaurantBalanceSales,
+  const { data: balances, isLoading: balancesLoading, isError: balancesError } = useQuery({
+    queryKey: ["sales-balances", "cloud-ledger"],
+    queryFn: fetchCloudRestaurantBalances,
   });
-
-  const balances = useMemo(() => restaurantOutstandingBalances(sales ?? []), [sales]);
 
   const filtered = useMemo(
     () =>
       (data ?? [])
         .filter((r) => r.name.toLowerCase().includes(search.toLowerCase()))
-        .filter((r) => (onlyOutstanding ? (balances.get(r.id) ?? 0) > 0.001 : true))
-        .sort((a, b) => (balances.get(b.id) ?? 0) - (balances.get(a.id) ?? 0)),
+        .filter((r) => (onlyOutstanding ? (balances?.get(r.id) ?? 0) > 0.001 : true))
+        .sort((a, b) => (balances?.get(b.id) ?? 0) - (balances?.get(a.id) ?? 0)),
     [data, search, onlyOutstanding, balances],
   );
 
@@ -156,9 +154,11 @@ function RestaurantsPage() {
                     <TableCell className="text-muted-foreground">{r.phone || "-"}</TableCell>
                     <TableCell>{r.credit_terms || "-"}</TableCell>
                     <TableCell className="text-right">
-                      {(balances.get(r.id) ?? 0) > 0.001
-                        ? <Badge className="bg-destructive/15 text-destructive border border-destructive/30">{formatCurrency(balances.get(r.id) ?? 0)}</Badge>
-                        : <span className="text-muted-foreground">—</span>}
+                      {(balances?.get(r.id) ?? 0) > 0.001
+                        ? <Badge className="bg-destructive/15 text-destructive border border-destructive/30">{formatCurrency(balances?.get(r.id) ?? 0)}</Badge>
+                        : (balances?.get(r.id) ?? 0) < -0.005
+                          ? <Badge variant="secondary">Credit {formatCurrency(-(balances?.get(r.id) ?? 0))}</Badge>
+                          : <span className="text-muted-foreground">—</span>}
                     </TableCell>
                     <TableCell>
                       {r.is_active

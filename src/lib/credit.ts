@@ -18,6 +18,7 @@ export type SaleBalance = {
   amount_received: number;
   sale_date: string;
   invoice_no: string;
+  created_at?: string;
 };
 
 export function saleBalance(s: { grand_total: number; amount_received: number }): number {
@@ -63,6 +64,79 @@ export async function fetchRestaurantBalanceSales(): Promise<RestaurantBalanceSa
   }
 }
 
+export type RestaurantReceipt = {
+  id: string;
+  restaurant_id: string | null;
+  sale_id: string | null;
+  amount: number;
+  payment_date: string;
+  created_at: string;
+  method: string;
+  note: string | null;
+  sales?: { invoice_no: string } | null;
+};
+
+export async function fetchAllPages<T>(fetchPage: (from: number, to: number) => PromiseLike<{data: T[] | null; error: unknown}>): Promise<T[]> {
+  const rows: T[] = [];
+  const pageSize = 500;
+  for (let offset = 0; ; offset += pageSize) {
+    const {data, error} = await fetchPage(offset, offset + pageSize - 1);
+    if (error) throw error;
+    rows.push(...(data ?? []));
+    if (!data || data.length < pageSize) return rows;
+  }
+}
+
+/** Payments are the actual receipt ledger; customer cash refunds reduce net receipts.
+ * General/FIFO receipts continue to count after an invoice is voided.
+ */
+export async function fetchRestaurantReceiptRows(restaurantId?: string): Promise<RestaurantReceipt[]> {
+  const [payments, refunds] = await Promise.all([
+    fetchAllPages<any>((from, to) => {
+      let q = supabase.from("payments").select("id, restaurant_id, sale_id, amount, payment_date, created_at, method, note, sales(invoice_no)").not("restaurant_id", "is", null);
+      if (restaurantId) q = q.eq("restaurant_id", restaurantId);
+      return q.order("id").range(from, to);
+    }),
+    fetchAllPages<any>((from, to) => {
+      let q = supabase.from("vault_adjustments").select("id, amount, sale_id, reason, created_at, sales!inner(restaurant_id,invoice_no)").eq("adjustment_type", "customer_refund").not("sales.restaurant_id", "is", null);
+      if (restaurantId) q = q.eq("sales.restaurant_id", restaurantId);
+      return q.order("id").range(from, to);
+    }),
+  ]);
+  const refundDate = new Intl.DateTimeFormat("sv-SE", {timeZone:"Asia/Karachi",year:"numeric",month:"2-digit",day:"2-digit"});
+  return [...payments, ...refunds.map(r => ({
+    id: "refund-" + r.id, restaurant_id: r.sales.restaurant_id, sale_id: r.sale_id,
+    amount: -Number(r.amount), payment_date: refundDate.format(new Date(r.created_at)),
+    created_at: r.created_at, method: "refund", note: r.reason, sales: {invoice_no:r.sales.invoice_no},
+  }))].sort(compareReceiptOrder);
+}
+
+export function compareReceiptOrder(a: RestaurantReceipt, b: RestaurantReceipt): number {
+  return a.payment_date.localeCompare(b.payment_date) || a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id);
+}
+
+export function restaurantLedgerBalances(sales: readonly RestaurantBalanceSale[], receipts: readonly Pick<RestaurantReceipt, "restaurant_id" | "amount">[]): Map<string, number> {
+  const totals = new Map<string, number>();
+  for (const sale of sales) {
+    if (!sale.restaurant_id || sale.is_voided) continue;
+    totals.set(sale.restaurant_id, (totals.get(sale.restaurant_id) ?? 0) + Number(sale.grand_total));
+  }
+  for (const receipt of receipts) {
+    if (!receipt.restaurant_id) continue;
+    totals.set(receipt.restaurant_id, (totals.get(receipt.restaurant_id) ?? 0) - Number(receipt.amount));
+  }
+  return totals;
+}
+
+export function netReceived(receipts: readonly {amount: number}[]): number {
+  return receipts.reduce((sum, receipt) => sum + Number(receipt.amount), 0);
+}
+
+export async function fetchCloudRestaurantBalances(): Promise<Map<string, number>> {
+  const [sales, receipts] = await Promise.all([fetchRestaurantBalanceSales(), fetchRestaurantReceiptRows()]);
+  return restaurantLedgerBalances(sales, receipts);
+}
+
 /**
  * Distribute a received amount across sales.
  * If preferSaleId is provided, that sale is paid first, remainder flows FIFO (oldest first).
@@ -75,7 +149,7 @@ export function distributePayment(
 ): { id: string; amount_received: number }[] {
   let remaining = amount;
   const updates: { id: string; amount_received: number }[] = [];
-  const ordered = [...sales].sort((a, b) => a.sale_date.localeCompare(b.sale_date));
+  const ordered = [...sales].sort((a, b) => a.sale_date.localeCompare(b.sale_date) || (a.created_at ?? "").localeCompare(b.created_at ?? "") || a.id.localeCompare(b.id));
   const queue = preferSaleId
     ? [
         ...ordered.filter((s) => s.id === preferSaleId),
@@ -117,29 +191,27 @@ export function distributePayment(
  */
 export async function recomputeRestaurantBalances(restaurantId: string | null) {
   if (!restaurantId) return; // POS (walk-in) payments are not tied to a restaurant
-  const { data: sales, error: sErr } = await supabase
-    .from("sales")
-    .select("id, grand_total, amount_received, sale_date, invoice_no")
-    .eq("restaurant_id", restaurantId)
-    .order("sale_date", { ascending: true });
-  if (sErr) throw sErr;
-
-  const { data: payments, error: pErr } = await supabase
-    .from("payments")
-    .select("id, amount, sale_id, payment_date, created_at")
-    .eq("restaurant_id", restaurantId)
-    .order("payment_date", { ascending: true })
-    .order("created_at", { ascending: true });
-  if (pErr) throw pErr;
-
-  // Start every sale at zero received, then replay the ledger in chronological order.
-  const state = new Map<string, SaleBalance>(
-    (sales ?? []).map((s: any) => [s.id, { ...s, amount_received: 0 }]),
-  );
-
-  for (const p of payments ?? []) {
-    const current = Array.from(state.values());
-    const updates = distributePayment(current, Number(p.amount), p.sale_id ?? undefined);
+  const [sales, receipts] = await Promise.all([
+    fetchAllPages<SaleBalance>((from, to) => supabase.from("sales")
+      .select("id, grand_total, amount_received, sale_date, invoice_no, created_at")
+      .eq("restaurant_id", restaurantId).eq("is_voided", false)
+      .order("id").range(from, to)),
+    fetchRestaurantReceiptRows(restaurantId),
+  ]);
+  // Replaying payments against present-day invoice totals must use net cash,
+  // excluding actual refunds. Remove refunded credit from the newest receipts
+  // first, preserving earlier preferred-invoice allocations as far as possible.
+  let refunds = receipts.filter(r => r.amount < 0).reduce((n, r) => n - Number(r.amount), 0);
+  const payments = receipts.filter(r => r.amount > 0).map(r => ({...r}));
+  for (let i = payments.length - 1; i >= 0 && refunds > 0; i--) {
+    const removed = Math.min(Number(payments[i].amount), refunds);
+    payments[i].amount = Number(payments[i].amount) - removed;
+    refunds -= removed;
+  }
+  if (refunds > 0.005) throw new Error("Customer refunds exceed recorded receipts; reconcile the ledger first.");
+  const state = new Map<string, SaleBalance>(sales.map(s => [s.id, {...s, amount_received: 0}]));
+  for (const p of payments) {
+    const updates = distributePayment([...state.values()], Number(p.amount), p.sale_id ?? undefined);
     for (const u of updates) {
       const existing = state.get(u.id);
       if (existing) existing.amount_received = u.amount_received;
@@ -156,7 +228,7 @@ export async function recomputeRestaurantBalances(restaurantId: string | null) {
     const { error } = await supabase
       .from("sales")
       .update({ amount_received: s.amount_received })
-      .eq("id", s.id);
+      .eq("id", s.id).eq("is_voided", false);
     if (error) throw error;
   }
 }

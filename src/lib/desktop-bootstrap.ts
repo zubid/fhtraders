@@ -28,7 +28,7 @@ export async function bootstrapDesktopReferenceData():Promise<BootstrapResult>{
  const [categories,products,restaurants,suppliers,vaultUsers,expense_categories,employees,salesResult,purchasesResult]=await Promise.all([
   fetchAll("categories"),fetchAll("products"),fetchAll("restaurants"),fetchAll("suppliers"),fetchAll("vault_users"),fetchAll("expense_categories"),
   fetchAll("employees"),
-  fetchInvoicePages("sales","id,restaurant_id,invoice_no,sale_date,grand_total,amount_received,source,is_voided,sale_items(id,product_id,quantity,unit_price,line_total,cost_price,products(name,unit))",q=>q.not("restaurant_id","is",null).eq("source","manual")),
+  fetchInvoicePages("sales","id,restaurant_id,invoice_no,sale_date,grand_total,amount_received,source,is_voided,sale_items(id,product_id,quantity,unit_price,line_total,cost_price,products(name,unit))",q=>q.not("restaurant_id","is",null).eq("source","manual").eq("is_voided",false)),
   fetchInvoicePages("purchases","id,supplier_id,reference_no,purchase_date,grand_total,amount_paid,purchase_items(id,product_id,quantity,unit_price,line_total,products(name,unit))",q=>q.not("supplier_id","is",null))
  ]);
 

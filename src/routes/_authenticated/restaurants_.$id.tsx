@@ -9,7 +9,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { PageHeader } from "@/components/app/PageHeader";
 import { PaymentStatusBadge } from "@/components/app/PaymentStatusBadge";
 import { ReceivePaymentDialog } from "@/components/app/ReceivePaymentDialog";
-import { saleBalance, METHOD_LABELS } from "@/lib/credit";
+import { saleBalance, METHOD_LABELS, fetchAllPages, fetchRestaurantReceiptRows, netReceived } from "@/lib/credit";
 import { printInvoice, printStatement } from "@/lib/invoice";
 import { formatCurrency, formatDate, formatNumber, downloadCSV } from "@/lib/format";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -47,37 +47,28 @@ function RestaurantProfile() {
     },
   });
 
-  const { data: sales } = useQuery({
+  const { data: sales, isLoading: salesLoading, isError: salesError } = useQuery({
     queryKey: ["restaurant-sales", id],
     queryFn: async () => {
-      const { data, error } = await supabase
+      return fetchAllPages((from, to) => supabase
         .from("sales")
         .select("*, sale_items(quantity, line_total, unit_price, products(name, unit, categories(name)))")
         .eq("restaurant_id", id)
         .eq("is_voided", false)
-        .order("sale_date", { ascending: false });
-      if (error) throw error;
-      return data;
+        .order("sale_date", { ascending: false }).order("id", { ascending: false })
+        .range(from, to));
     },
   });
 
-  const { data: payments } = useQuery({
-    queryKey: ["restaurant-payments", id],
-    queryFn: async () => {
-      const { data, error } = await supabase
-        .from("payments")
-        .select("*, sales(invoice_no)")
-        .eq("restaurant_id", id)
-        .order("payment_date", { ascending: true })
-        .order("created_at", { ascending: true });
-      if (error) throw error;
-      return data;
-    },
+  const { data: payments, isLoading: paymentsLoading, isError: paymentsError } = useQuery({
+    queryKey: ["restaurant-payments-ledger", id],
+    queryFn: () => fetchRestaurantReceiptRows(id),
   });
 
   const lifetime = (sales ?? []).reduce((s, x) => s + Number(x.grand_total), 0);
-  const received = (sales ?? []).reduce((s, x) => s + Number(x.amount_received), 0);
-  const outstanding = Math.max(0, lifetime - received);
+  const received = netReceived(payments ?? []);
+  const netBalance = lifetime - received;
+  const outstanding = Math.max(0, netBalance);
   const orders = sales?.length ?? 0;
 
   // Sales history filtered + paginated
@@ -119,7 +110,7 @@ function RestaurantProfile() {
       const salesToDate = salesAsc
         .filter((s) => s.sale_date <= p.payment_date)
         .reduce((sum, s) => sum + Number(s.grand_total), 0);
-      return { ...p, running: Math.max(0, salesToDate - cumPaid) };
+      return { ...p, running: salesToDate - cumPaid };
     });
     return rows.reverse();
   }, [sales, payments]);
@@ -128,20 +119,21 @@ function RestaurantProfile() {
     const rows: (string | number)[][] = [
       ["Statement of Account", restaurant?.name ?? ""],
       [],
-      ["Type", "Reference", "Date", "Debit (Sale)", "Credit (Payment)"],
+      ["Type", "Reference", "Date", "Debit", "Credit", "Balance"],
     ];
     const events = [
       ...(sales ?? []).map((s) => ({ date: s.sale_date, type: "Sale", ref: s.invoice_no, debit: Number(s.grand_total), credit: 0 })),
-      ...(payments ?? []).map((p: any) => ({ date: p.payment_date, type: "Payment", ref: p.sales?.invoice_no ?? "General", debit: 0, credit: Number(p.amount) })),
+      ...(payments ?? []).map((p: any) => ({ date: p.payment_date, type: p.amount < 0 ? "Refund" : "Payment", ref: p.sales?.invoice_no ?? "General", debit: Math.max(0, -Number(p.amount)), credit: Math.max(0, Number(p.amount)) })),
     ].sort((a, b) => a.date.localeCompare(b.date));
     let bal = 0;
-    events.forEach((e) => { bal += e.debit - e.credit; rows.push([e.type, e.ref, e.date, e.debit || "", e.credit || ""]); });
+    events.forEach((e) => { bal += e.debit - e.credit; rows.push([e.type, e.ref, e.date, e.debit || "", e.credit || "", bal.toFixed(2)]); });
     rows.push([]);
-    rows.push(["", "", "Outstanding Balance", "", bal.toFixed(2)]);
+    rows.push(["", "", bal < -0.005 ? "Customer Credit" : "Outstanding Balance", "", "", Math.abs(bal).toFixed(2)]);
     downloadCSV(`statement-${restaurant?.name ?? "account"}.csv`, rows);
   };
 
-  if (isLoading) return <Skeleton className="h-64 w-full" />;
+  if (isLoading || salesLoading || paymentsLoading) return <Skeleton className="h-64 w-full" />;
+  if (salesError || paymentsError) return <div className="py-12 text-center text-destructive">Could not load the complete restaurant ledger. Please refresh and try again.</div>;
   if (!restaurant) return <div className="py-12 text-center text-muted-foreground">Restaurant not found.</div>;
 
   return (
@@ -160,7 +152,7 @@ function RestaurantProfile() {
       />
 
       <div className="mb-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <Card><CardContent className="pt-6"><p className="text-sm text-muted-foreground">Outstanding Balance</p><p className={`mt-1 text-2xl font-bold ${outstanding > 0 ? "text-destructive" : "text-success"}`}>{formatCurrency(outstanding)}</p></CardContent></Card>
+        <Card><CardContent className="pt-6"><p className="text-sm text-muted-foreground">{netBalance < -0.005 ? "Customer Credit" : "Outstanding Balance"}</p><p className={`mt-1 text-2xl font-bold ${outstanding > 0 ? "text-destructive" : "text-success"}`}>{formatCurrency(netBalance < -0.005 ? -netBalance : outstanding)}</p></CardContent></Card>
         <Card><CardContent className="pt-6"><p className="text-sm text-muted-foreground">Lifetime Sales</p><p className="mt-1 text-2xl font-bold">{formatCurrency(lifetime)}</p></CardContent></Card>
         <Card><CardContent className="pt-6"><p className="text-sm text-muted-foreground">Total Received</p><p className="mt-1 text-2xl font-bold text-success">{formatCurrency(received)}</p></CardContent></Card>
         <Card><CardContent className="pt-6"><p className="text-sm text-muted-foreground">Total Orders</p><p className="mt-1 text-2xl font-bold">{orders}</p></CardContent></Card>
@@ -291,15 +283,15 @@ function RestaurantProfile() {
                   <Table>
                     <TableHeader><TableRow>
                       <TableHead>Date</TableHead><TableHead>Invoice</TableHead><TableHead>Method</TableHead>
-                      <TableHead className="text-right">Amount</TableHead><TableHead className="text-right">Balance After</TableHead><TableHead>Note</TableHead>
+                      <TableHead className="text-right">Amount</TableHead><TableHead className="text-right">Balance After (as of date)</TableHead><TableHead>Note</TableHead>
                     </TableRow></TableHeader>
                     <TableBody>
                       {ledger.map((p: any) => (
                         <TableRow key={p.id}>
                           <TableCell>{formatDate(p.payment_date)}</TableCell>
                           <TableCell className="font-mono text-xs">{p.sales?.invoice_no ?? "General"}</TableCell>
-                          <TableCell>{METHOD_LABELS[p.method] ?? p.method}</TableCell>
-                          <TableCell className="text-right font-medium text-success">{formatCurrency(p.amount)}</TableCell>
+                          <TableCell>{p.method === "refund" ? "Refund" : METHOD_LABELS[p.method] ?? p.method}</TableCell>
+                          <TableCell className={`text-right font-medium ${p.amount < 0 ? "text-destructive" : "text-success"}`}>{formatCurrency(p.amount)}</TableCell>
                           <TableCell className="text-right">{formatCurrency(p.running)}</TableCell>
                           <TableCell className="text-muted-foreground">{p.note ?? "-"}</TableCell>
                         </TableRow>

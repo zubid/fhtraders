@@ -30,6 +30,7 @@ function ReportsPage() {
   const salesRows = salesSource === "all" ? a.sales : a.sales.filter((s: any) => (s.source ?? "manual") === salesSource);
   useEffect(() => { if (!loading && !isAdmin) navigate({ to: "/dashboard", replace: true }); }, [loading, isAdmin, navigate]);
   if (!isAdmin) return null;
+  if (a.receivablesError) return <div className="py-12 text-center text-destructive">Could not load the complete receivables ledger. Please refresh and try again.</div>;
   const period = `${formatDate(range.from)} – ${formatDate(range.to)}`;
   const netMargin = a.totalSales ? a.operatingProfit / a.totalSales * 100 : 0;
   const grossAssets = a.currentCashOnHand + a.outstanding + a.inventoryAtCost;

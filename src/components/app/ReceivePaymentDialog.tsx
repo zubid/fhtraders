@@ -5,7 +5,7 @@ import { Loader2 } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { isDesktop } from "@/lib/desktop-pos";
 import { createDesktopRestaurantPayment, getDesktopPaymentData } from "@/lib/desktop-payments";
-import { recordPayment, saleBalance, PAYMENT_METHODS, METHOD_LABELS } from "@/lib/credit";
+import { recordPayment, saleBalance, PAYMENT_METHODS, METHOD_LABELS, fetchRestaurantReceiptRows, fetchAllPages, netReceived } from "@/lib/credit";
 import { formatCurrency, formatDate } from "@/lib/format";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -40,19 +40,17 @@ export function ReceivePaymentDialog({
   const [target, setTarget] = useState<string>("fifo");
   const [vaultUserId, setVaultUserId] = useState<string>("");
 
-  const { data: sales } = useQuery<any[]>({
+  const { data: sales, isLoading: salesLoading, isError: salesError } = useQuery<any[]>({
     queryKey: ["unpaid-sales", restaurantId],
     enabled: open && !!restaurantId,
     queryFn: async () => {
       if (desktop) return ((await getDesktopPaymentData())?.sales ?? []).filter((s:any)=>s.restaurant_id===restaurantId && !s.is_voided).map((s:any)=>({...s,payment_status:Number(s.amount_received)>=Number(s.grand_total)?"paid":Number(s.amount_received)>0?"partial":"unpaid"}));
-      const { data, error } = await supabase
+      return fetchAllPages<any>((from, to) => supabase
         .from("sales")
         .select("id, invoice_no, grand_total, amount_received, sale_date, payment_status")
         .eq("restaurant_id", restaurantId)
         .eq("is_voided", false)
-        .order("sale_date", { ascending: true });
-      if (error) throw error;
-      return data;
+        .order("sale_date", { ascending: true }).order("id").range(from, to));
     },
   });
   const { data: vaultUsers } = useQuery({
@@ -62,9 +60,16 @@ export function ReceivePaymentDialog({
       ((await (supabase.from("vault_users" as any) as any).select("id,name").eq("is_active", true).eq("vault_type", "business_cash").order("name")).data ?? []) as any[],
   });
 
+  const { data: receipts, isLoading: receiptsLoading, isError: receiptsError } = useQuery({
+    queryKey: ["restaurant-payments-ledger", restaurantId],
+    enabled: open && !!restaurantId && !desktop,
+    queryFn: () => fetchRestaurantReceiptRows(restaurantId),
+  });
+  const balanceUnavailable = salesLoading || salesError || (!desktop && (receiptsLoading || receiptsError));
   const outstanding = useMemo(
-    () => (sales ?? []).reduce((s, x) => s + saleBalance(x), 0),
-    [sales],
+    () => Math.max(0, (sales ?? []).reduce((s, x) => s + Number(x.grand_total), 0) -
+      (desktop ? (sales ?? []).reduce((s,x) => s + Number(x.amount_received), 0) : netReceived(receipts ?? []))),
+    [sales, receipts, desktop],
   );
   const unpaidSales = useMemo(
     () => (sales ?? []).filter((s) => saleBalance(s) > 0),
@@ -85,6 +90,7 @@ export function ReceivePaymentDialog({
 
   const save = useMutation({
     mutationFn: async () => {
+      if (balanceUnavailable) throw new Error("Load the complete account balance before recording a payment.");
       if (!vaultUserId) throw new Error("Received By Vault is required");
       if (desktop) await createDesktopRestaurantPayment({restaurant_id:restaurantId,amount,method,payment_date:date,note,sale_id:target==="fifo"?null:target,vault_user_id:vaultUserId}); else await recordPayment({restaurantId,amount,method,date,note,saleId:target==="fifo"?undefined:target,vaultUserId});
     },
@@ -102,7 +108,7 @@ export function ReceivePaymentDialog({
         <DialogHeader>
           <DialogTitle>Receive Payment</DialogTitle>
           <DialogDescription>
-            {restaurantName ? `${restaurantName} · ` : ""}Outstanding {formatCurrency(outstanding)}
+            {restaurantName ? `${restaurantName} · ` : ""}Outstanding {balanceUnavailable ? "Unavailable" : formatCurrency(outstanding)}
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-4">
@@ -155,7 +161,7 @@ export function ReceivePaymentDialog({
               </SelectContent>
             </Select>
           </div>
-          {outstanding > 0 && (
+          {!balanceUnavailable && outstanding > 0 && (
             <Button type="button" variant="outline" size="sm"
               onClick={() => setAmount(Number(outstanding.toFixed(2)))}>
               Pay full outstanding ({formatCurrency(outstanding)})
@@ -164,7 +170,7 @@ export function ReceivePaymentDialog({
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
-          <Button onClick={() => save.mutate()} disabled={save.isPending || amount <= 0 || !vaultUserId}>
+          <Button onClick={() => save.mutate()} disabled={balanceUnavailable || save.isPending || amount <= 0 || !vaultUserId}>
             {save.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}Record Payment
           </Button>
         </DialogFooter>

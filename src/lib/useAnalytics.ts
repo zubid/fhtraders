@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { rangeForPreset, type Preset } from "./date-range";
+import { fetchAllPages, fetchRestaurantReceiptRows } from "./credit";
 
 export function useDateRange(initial: Preset = "month") {
   const [preset, setPreset] = useState<Preset>(initial);
@@ -23,7 +24,8 @@ export function useAnalytics(from: string, to: string) {
   const purchases = useQuery({ queryKey: ["report-purchases", from, to], queryFn: () => query("purchases", "id,purchase_date,reference_no,grand_total,amount_paid,suppliers(name)", "purchase_date", from, to) });
   const expenses = useQuery({ queryKey: ["report-expenses", from, to], queryFn: () => query("expenses", "id,expense_date,type,amount,description,expense_categories(name,accounting_class),employees(name),vault_users(name)", "expense_date", from, to) });
   const payments = useQuery({ queryKey: ["report-payments", from, to], queryFn: () => query("payments", "id,payment_date,amount,method,note,restaurants(name),sales(invoice_no),vault_users(name)", "payment_date", from, to) });
-  const allSales = useQuery({ queryKey: ["report-current-receivables"], queryFn: () => query("sales", "grand_total,amount_received,source,customer_name,is_voided,restaurants(name)") });
+  const allSales = useQuery({ queryKey: ["report-current-receivables"], queryFn: () => fetchAllPages<any>((from,to) => supabase.from("sales").select("id,restaurant_id,grand_total,amount_received,source,customer_name,is_voided,restaurants(name)").order("id").range(from,to)) });
+  const restaurantReceipts = useQuery({ queryKey: ["report-restaurant-receipts"], queryFn: () => fetchRestaurantReceiptRows() });
   const allPurchases = useQuery({ queryKey: ["report-current-payables"], queryFn: () => query("purchases", "grand_total,amount_paid,suppliers(name)") });
   const products = useQuery({ queryKey: ["report-current-inventory"], queryFn: () => query("products", "id,name,current_stock,avg_cost,reorder_level,categories(name)") });
   const vaultUsers = useQuery({ queryKey: ["report-vault-users"], queryFn: () => query("vault_users", "id,opening_balance,vault_type") });
@@ -50,7 +52,27 @@ export function useAnalytics(from: string, to: string) {
     const grossProfit = totalSales - totalCost;
     const totalPurchases = p.reduce((sum, row) => sum + Number(row.grand_total), 0);
     const margin = totalSales > 0 ? grossProfit / totalSales * 100 : 0;
-    const outstanding = (allSales.data ?? []).filter((x:any)=>!x.is_voided).reduce((sum, row) => sum + Math.max(Number(row.grand_total) - Number(row.amount_received), 0), 0);
+    const accountRows = new Map<string, {name:string,sales:number,received:number,outstanding:number}>();
+    for (const row of (allSales.data ?? []).filter((x:any)=>!x.is_voided)) {
+      const key = row.restaurant_id ?? "walk-in";
+      const x = accountRows.get(key) ?? {name:row.restaurants?.name ?? (row.source === "pos" ? "Walk-in / POS" : "Unknown"),sales:0,received:0,outstanding:0};
+      x.sales += Number(row.grand_total);
+      // Walk-in POS has no restaurant ledger. Keep its invoice-level balances.
+      if (!row.restaurant_id) {
+        x.received += Number(row.amount_received);
+        x.outstanding += Math.max(Number(row.grand_total)-Number(row.amount_received),0);
+      }
+      accountRows.set(key,x);
+    }
+    for (const receipt of restaurantReceipts.data ?? []) {
+      if (!receipt.restaurant_id) continue;
+      const account = accountRows.get(receipt.restaurant_id);
+      if (account) account.received += Number(receipt.amount);
+    }
+    for (const [key,account] of accountRows) {
+      if (key !== "walk-in") account.outstanding = Math.max(0,account.sales-account.received);
+    }
+    const outstanding = [...accountRows.values()].reduce((sum,row)=>sum+row.outstanding,0);
     const supplierPayables = (allPurchases.data ?? []).reduce((sum, row) => sum + Math.max(Number(row.grand_total) - Number(row.amount_paid), 0), 0);
     const customerCashReceived = receipts.reduce((sum, row) => sum + Number(row.amount), 0);
     const generalOperatingExpenses = ex.filter((row) => row.type !== "salary" && expenseClass(row) === "opex").reduce((sum, row) => sum + Number(row.amount), 0);
@@ -85,7 +107,7 @@ export function useAnalytics(from: string, to: string) {
     const inventory = (products.data ?? []).map((row) => ({ ...row, inventoryValue: Number(row.current_stock) * Number(row.avg_cost) }));
     const inventoryAtCost = inventory.reduce((sum, row) => sum + row.inventoryValue, 0);
     const netWorkingCapital = currentCashOnHand + outstanding + inventoryAtCost - supplierPayables;
-    const restaurantReceivables = [...(allSales.data ?? []).reduce((map: Map<string, any>, row: any) => { const name=row.restaurants?.name ?? (row.source === "pos" ? "Walk-in / POS" : "Unknown"); const x=map.get(name) ?? {name,sales:0,received:0,outstanding:0}; x.sales += Number(row.grand_total); x.received += Number(row.amount_received); x.outstanding += Math.max(Number(row.grand_total)-Number(row.amount_received),0); return map.set(name,x); }, new Map()).values()].sort((a:any,b:any)=>b.outstanding-a.outstanding);
+    const restaurantReceivables = [...accountRows.values()].sort((a,b)=>b.outstanding-a.outstanding);
     const supplierPayableSummary = [...(allPurchases.data ?? []).reduce((map: Map<string, any>, row: any) => { const name=row.suppliers?.name ?? "Unknown"; const x=map.get(name) ?? {name,purchases:0,paid:0,outstanding:0}; x.purchases += Number(row.grand_total); x.paid += Number(row.amount_paid); x.outstanding += Math.max(Number(row.grand_total)-Number(row.amount_paid),0); return map.set(name,x); }, new Map()).values()].sort((a:any,b:any)=>b.outstanding-a.outstanding);
     const inventoryByCategory = [...inventory.reduce((map: Map<string, number>, row: any) => { const name=row.categories?.name ?? "Uncategorized"; return map.set(name,(map.get(name) ?? 0)+row.inventoryValue); }, new Map()).entries()].map(([name,value])=>({name,value})).sort((a,b)=>b.value-a.value);
     const receiptMethods = [...receipts.reduce((map: Map<string,number>, row:any)=>map.set(row.method ?? "other",(map.get(row.method ?? "other") ?? 0)+Number(row.amount)),new Map()).entries()].map(([name,value])=>({name,value}));
@@ -123,8 +145,8 @@ export function useAnalytics(from: string, to: string) {
       byRestaurant: [...byRestaurant.values()].map((r) => ({ ...r, profit: r.sales - r.cost })).sort((a, b) => b.sales - a.sales),
       byCategory: [...byCategory].map(([name, v]) => ({ name, ...v, profit: v.revenue - v.cost })).sort((a, b) => b.revenue - a.revenue),
     };
-  }, [sales.data, purchases.data, expenses.data, payments.data, allSales.data, allPurchases.data, products.data, vaultUsers.data, topups.data, vaultPurchases.data, vaultExpenses.data, allPayments.data, supplierPayments.data, periodTopups.data, periodSupplierPayments.data, cashMovements.data, refundAdjustments.data, periodOwnerDistributions.data]);
+  }, [sales.data, purchases.data, expenses.data, payments.data, allSales.data, restaurantReceipts.data, allPurchases.data, products.data, vaultUsers.data, topups.data, vaultPurchases.data, vaultExpenses.data, allPayments.data, supplierPayments.data, periodTopups.data, periodSupplierPayments.data, cashMovements.data, refundAdjustments.data, periodOwnerDistributions.data]);
 
-  const queries = [sales, purchases, expenses, payments, allSales, allPurchases, products, vaultUsers, topups, vaultPurchases, vaultExpenses, allPayments, supplierPayments, periodTopups, periodSupplierPayments, cashMovements, refundAdjustments, periodOwnerDistributions];
-  return { ...derived, isLoading: queries.some((q) => q.isLoading) };
+  const queries = [sales, purchases, expenses, payments, allSales, restaurantReceipts, allPurchases, products, vaultUsers, topups, vaultPurchases, vaultExpenses, allPayments, supplierPayments, periodTopups, periodSupplierPayments, cashMovements, refundAdjustments, periodOwnerDistributions];
+  return { ...derived, isLoading: queries.some((q) => q.isLoading), receivablesError: allSales.isError || restaurantReceipts.isError };
 }

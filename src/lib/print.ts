@@ -144,7 +144,7 @@ export function printStatement(opts: {
   const sales = (opts.sales ?? []).filter((s) => !s.is_voided);
   const events = [
     ...(sales ?? []).map((s) => ({ date: s.sale_date, type: "Invoice", ref: s.invoice_no, debit: Number(s.grand_total), credit: 0 })),
-    ...(payments ?? []).map((p: any) => ({ date: p.payment_date, type: "Payment", ref: p.sales?.invoice_no ?? "On account", debit: 0, credit: Number(p.amount) })),
+    ...(payments ?? []).map((p: any) => ({ date: p.payment_date, type: p.amount < 0 ? "Refund" : "Payment", ref: p.sales?.invoice_no ?? "On account", debit: Math.max(0, -Number(p.amount)), credit: Math.max(0, Number(p.amount)) })),
   ].sort((a, b) => a.date.localeCompare(b.date));
   let bal = 0;
   const rows = events
@@ -161,8 +161,10 @@ export function printStatement(opts: {
     })
     .join("");
   const totalSales = (sales ?? []).reduce((s, x) => s + Number(x.grand_total), 0);
-  const totalPaid = (sales ?? []).reduce((s, x) => s + Number(x.amount_received), 0);
-  const outstanding = Math.max(0, totalSales - totalPaid);
+  const totalPaid = (payments ?? []).reduce((s, x) => s + Number(x.amount), 0);
+  const netBalance = totalSales - totalPaid;
+  const customerCredit = netBalance < -0.005;
+  const outstanding = customerCredit ? -netBalance : Math.max(0, netBalance);
   const inner = `
     ${brandHeader("STATEMENT OF ACCOUNT", undefined, formatDate(new Date()))}
     <div class="meta">
@@ -170,14 +172,14 @@ export function printStatement(opts: {
         ${restaurant?.phone ? `<div style="color:#64748b">${esc(restaurant.phone)}</div>` : ""}
         ${restaurant?.address ? `<div style="color:#64748b">${esc(restaurant.address)}</div>` : ""}
       </div>
-      <div class="box r"><div class="label">Outstanding Balance</div><strong style="font-size:18px;color:${outstanding > 0 ? "#dc2626" : "#16a34a"}">${formatCurrency(outstanding)}</strong></div>
+      <div class="box r"><div class="label">${customerCredit ? "Customer Credit" : "Outstanding Balance"}</div><strong style="font-size:18px;color:${!customerCredit && outstanding > 0.005 ? "#dc2626" : "#16a34a"}">${formatCurrency(outstanding)}</strong></div>
     </div>
     <table><thead><tr><th>Date</th><th>Type</th><th>Reference</th><th class="r">Debit</th><th class="r">Credit</th><th class="r">Balance</th></tr></thead>
     <tbody>${rows || `<tr><td colspan="6" style="text-align:center;color:#94a3b8">No transactions.</td></tr>`}</tbody></table>
     <div class="totals">
       <div><span>Total Invoiced</span><span>${formatCurrency(totalSales)}</span></div>
       <div><span>Total Received</span><span>${formatCurrency(totalPaid)}</span></div>
-      <div class="grand"><span>Balance Due</span><span>${formatCurrency(outstanding)}</span></div>
+      <div class="grand"><span>${customerCredit ? "Customer Credit" : "Balance Due"}</span><span>${formatCurrency(outstanding)}</span></div>
     </div>`;
   render(`Statement - ${restaurant?.name ?? "account"}`, inner);
 }
