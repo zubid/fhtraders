@@ -9,7 +9,7 @@ import { ConfirmDialog } from "@/components/app/ConfirmDialog";
 import { ReceivePaymentDialog } from "@/components/app/ReceivePaymentDialog";
 import { EditPaymentDialog } from "@/components/app/EditPaymentDialog";
 import { useAuth } from "@/hooks/useAuth";
-import { saleBalance, deletePayment, METHOD_LABELS } from "@/lib/credit";
+import { restaurantOutstandingBalances, fetchRestaurantBalanceSales, deletePayment, METHOD_LABELS } from "@/lib/credit";
 import { formatCurrency, formatDate } from "@/lib/format";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -38,9 +38,14 @@ function PaymentsPage() {
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
 
-  const { data: restaurants } = useQuery({
+  const { data: restaurants, isLoading: restaurantsLoading, isError: restaurantsError } = useQuery({
     queryKey: ["restaurants-min"],
-    queryFn: async () => desktop ? (await getDesktopPaymentData())?.restaurants ?? [] : (await supabase.from("restaurants").select("id,name").order("name")).data ?? [],
+    queryFn: async () => {
+      if (desktop) return (await getDesktopPaymentData())?.restaurants ?? [];
+      const { data, error } = await supabase.from("restaurants").select("id,name").order("name");
+      if (error) throw error;
+      return data ?? [];
+    },
   });
 
   const { data: vaultUsers } = useQuery({
@@ -48,10 +53,9 @@ function PaymentsPage() {
     queryFn: async () => desktop ? (await getDesktopPaymentData())?.vaults ?? [] : ((await (supabase.from("vault_users" as any) as any).select("id,name").order("name")).data ?? []) as any[],
   });
 
-  const { data: sales } = useQuery({
-    queryKey: ["sales-balances"],
-    queryFn: async () => desktop ? (await getDesktopPaymentData())?.sales ?? [] :
-      (await supabase.from("sales").select("id,restaurant_id,grand_total,amount_received")).data ?? [],
+  const { data: sales, isLoading: balancesLoading, isError: balancesError } = useQuery({
+    queryKey: ["sales-balances", desktop ? "desktop" : "cloud"],
+    queryFn: async () => desktop ? (await getDesktopPaymentData())?.sales ?? [] : fetchRestaurantBalanceSales(),
   });
 
   const { data: payments, isLoading } = useQuery({
@@ -67,14 +71,7 @@ function PaymentsPage() {
     },
   });
 
-  const balances = useMemo(() => {
-    const map = new Map<string, number>();
-    (sales ?? []).forEach((s: any) => {
-      if (!s.restaurant_id) return;
-      map.set(s.restaurant_id, (map.get(s.restaurant_id) ?? 0) + saleBalance(s));
-    });
-    return map;
-  }, [sales]);
+  const balances = useMemo(() => restaurantOutstandingBalances(sales ?? []), [sales]);
 
   const outstandingRestaurants = useMemo(
     () =>
@@ -86,6 +83,9 @@ function PaymentsPage() {
   );
 
   const totalOutstanding = outstandingRestaurants.reduce((s: number, r: any) => s + r.balance, 0);
+  const outstandingLoading = balancesLoading || restaurantsLoading;
+  const outstandingError = balancesError || restaurantsError;
+  const outstandingDisplay = outstandingLoading ? "Loading…" : outstandingError ? "Unavailable" : formatCurrency(totalOutstanding);
 
   const filteredPayments = useMemo(() => {
     let rows = payments ?? [];
@@ -127,7 +127,7 @@ function PaymentsPage() {
       <div className="mb-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <Card><CardContent className="pt-6"><p className="text-sm text-muted-foreground">Total Received</p><p className="mt-1 text-2xl font-bold text-success">{formatCurrency(totalReceived)}</p></CardContent></Card>
         <Card><CardContent className="pt-6"><p className="text-sm text-muted-foreground">Cash Received</p><p className="mt-1 text-2xl font-bold">{formatCurrency(cashReceived)}</p></CardContent></Card>
-        <Card><CardContent className="pt-6"><p className="text-sm text-muted-foreground">Outstanding Receivables</p><p className="mt-1 text-2xl font-bold text-destructive">{formatCurrency(totalOutstanding)}</p></CardContent></Card>
+        <Card><CardContent className="pt-6"><p className="text-sm text-muted-foreground">Outstanding Receivables</p><p className="mt-1 text-2xl font-bold text-destructive">{outstandingDisplay}</p></CardContent></Card>
         <Card><CardContent className="pt-6"><p className="text-sm text-muted-foreground">Payments Recorded</p><p className="mt-1 text-2xl font-bold">{filteredPayments.length}</p></CardContent></Card>
       </div>
 
@@ -135,10 +135,14 @@ function PaymentsPage() {
         <Card className="lg:col-span-1">
           <CardHeader className="flex flex-row items-center justify-between">
             <CardTitle className="text-base">Outstanding Balances</CardTitle>
-            <Badge variant="secondary">{formatCurrency(totalOutstanding)}</Badge>
+            <Badge variant="secondary">{outstandingDisplay}</Badge>
           </CardHeader>
           <CardContent className="space-y-2">
-            {outstandingRestaurants.length === 0 ? (
+            {outstandingLoading ? (
+              <Skeleton className="h-14 w-full" />
+            ) : outstandingError ? (
+              <p className="text-sm text-destructive">Could not load outstanding balances. Please refresh and try again.</p>
+            ) : outstandingRestaurants.length === 0 ? (
               <p className="text-sm text-muted-foreground">No outstanding balances. 🎉</p>
             ) : (
               outstandingRestaurants.map((r: any) => (
