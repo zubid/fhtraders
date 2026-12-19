@@ -52,7 +52,7 @@ export function buildSupplierLedger(purchases: any[], payments: any[], returns: 
   for (const credit of returns) {
     const reference=credit.purchases?.reference_no ?? purchases.find(p=>p.id===credit.purchase_id)?.reference_no ?? credit.purchase_id;
     events.push({id:"return-"+credit.id,date:dateOnly(credit.return_date),type:"Purchase return",reference,
-      debit:0,credit:money(credit.return_value),note:[credit.products?.name,credit.reason].filter(Boolean).join(" · ")});
+      debit:0,credit:money(credit.return_value),note:[credit.products?.name, credit.quantity != null ? `${credit.quantity} ${credit.products?.unit ?? ""} @ PKR ${money(credit.unit_price).toFixed(2)}` : "", credit.reason].filter(Boolean).join(" · ")});
     if (Number(credit.cash_refund)>0) events.push({id:"refund-"+credit.id,date:dateOnly(credit.return_date),type:"Supplier refund",reference,
       debit:money(credit.cash_refund),credit:0,note:"Actual refund received; reduces supplier credit"});
   }

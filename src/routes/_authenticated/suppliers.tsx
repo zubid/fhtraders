@@ -51,7 +51,7 @@ function SuppliersPage() {
     },
   });
 
-  const { data: purchases } = useQuery({
+  const { data: purchases, isLoading: balancesLoading, error: balancesError } = useQuery({
     queryKey: ["purchases-balances"],
     queryFn: async () => {
       const rows:any[]=[];
@@ -62,7 +62,8 @@ function SuppliersPage() {
     },
   });
 
-  const {data: returnCredits}=useQuery({queryKey:["supplier-return-credits"],queryFn:()=>fetchSupplierReturnCredits()});
+  const {data: returnCredits,isLoading: creditsLoading,error: creditsError}=useQuery({queryKey:["supplier-return-credits"],queryFn:()=>fetchSupplierReturnCredits()});
+  const balancesReady=!balancesLoading&&!creditsLoading&&!balancesError&&!creditsError;
   const balances = useMemo(() => supplierNetBalances(purchases??[],returnCredits??[]),[purchases,returnCredits]);
 
   const filtered = useMemo(
@@ -135,7 +136,8 @@ function SuppliersPage() {
             Payable only
           </Button>
         </div>
-        {isLoading ? (
+        {(balancesError||creditsError)&&<p className="mb-3 text-sm text-destructive">Unable to load complete supplier balances. Refresh before making payments.</p>}
+        {isLoading || balancesLoading || creditsLoading ? (
           <div className="space-y-2">{Array.from({ length: 4 }).map((_, i) => <Skeleton key={i} className="h-12 w-full" />)}</div>
         ) : filtered.length === 0 ? (
           <div className="py-12 text-center text-muted-foreground">No suppliers found.</div>
@@ -162,12 +164,12 @@ function SuppliersPage() {
                     <TableCell className="text-muted-foreground">{r.phone || "-"}</TableCell>
                     <TableCell className="max-w-xs truncate text-muted-foreground">{r.address || "-"}</TableCell>
                     <TableCell className="text-right">
-                      {(balances.get(r.id) ?? 0) > 0.001
+                      {!balancesReady ? "—" : (balances.get(r.id) ?? 0) > 0.001
                         ? <Badge className="bg-destructive/15 text-destructive border border-destructive/30">{formatCurrency(balances.get(r.id) ?? 0)}</Badge>
                         : (balances.get(r.id)??0)<-0.001 ? <Badge variant="secondary">Credit {formatCurrency(-(balances.get(r.id)??0))}</Badge> : <span className="text-muted-foreground">—</span>}
                     </TableCell>
                     <TableCell className="text-right">
-                      {(balances.get(r.id) ?? 0) > 0.001 && (
+                      {balancesReady && (balances.get(r.id) ?? 0) > 0.001 && (
                         <Button variant="ghost" size="icon" title="Pay supplier" onClick={() => setPayFor(r)}><HandCoins className="h-4 w-4" /></Button>
                       )}
                       <Button variant="ghost" size="icon" asChild><Link to="/suppliers/$id" params={{ id: r.id }}><ExternalLink className="h-4 w-4" /></Link></Button>

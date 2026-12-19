@@ -9,7 +9,8 @@ import { ConfirmDialog } from "@/components/app/ConfirmDialog";
 import { ReturnDialog } from "@/components/app/ReturnDialog";
 import { PaymentStatusBadge } from "@/components/app/PaymentStatusBadge";
 import { PaySupplierDialog } from "@/components/app/PaySupplierDialog";
-import { purchaseBalance } from "@/lib/supplier-credit";
+import { purchaseBalance, fetchSupplierReturnCredits } from "@/lib/supplier-credit";
+import { SupplierReturnHistory } from "@/components/app/SupplierReturnHistory";
 import { formatCurrency, formatDate } from "@/lib/format";
 import { printPurchase } from "@/lib/print";
 import { useAuth } from "@/hooks/useAuth";
@@ -66,6 +67,11 @@ function PurchasesPage() {
       return [...pendingLocal, ...cloudRows] as any[];
     },
   });
+  const {data:viewReturns,isLoading:viewReturnsLoading,error:viewReturnsError}=useQuery({
+    queryKey:["supplier-return-credits","purchase",view?.id],enabled:!!view?.id&&(!isDesktop()||navigator.onLine),
+    queryFn:()=>fetchSupplierReturnCredits(undefined,view.id)
+  });
+  const viewReturnTotal=(viewReturns??[]).reduce((sum,r)=>sum+Number(r.return_value),0);
   const { data: costReviews } = useQuery({
     queryKey: ["pending-purchase-cost-reviews"],
     enabled: isAdmin && (!isDesktop() || navigator.onLine),
@@ -208,7 +214,7 @@ function PurchasesPage() {
       </Card>
 
       <Dialog open={!!view} onOpenChange={(v) => !v && setView(null)}>
-        <DialogContent className="max-w-lg">
+        <DialogContent className="max-w-5xl max-h-[90vh] overflow-y-auto">
           <DialogHeader><DialogTitle>{view?.reference_no}</DialogTitle></DialogHeader>
           {view && (
             <div>
@@ -219,14 +225,15 @@ function PurchasesPage() {
                   {view.purchase_items?.map((it: any) => (
                     <TableRow key={it.id}>
                       <TableCell>{it.products?.name}</TableCell>
-                      <TableCell className="text-right">{it.quantity} {it.products?.unit}</TableCell>
+                      <TableCell className="text-right">{it.quantity} {it.products?.unit}{(()=>{const returned=(viewReturns??[]).filter(r=>r.product_id===it.product_id).reduce((sum,r)=>sum+Number(r.quantity),0);return returned>0?<div className="text-xs text-success">Returned {returned} · Net received {Number(it.quantity)-returned}</div>:null;})()}</TableCell>
                       <TableCell className="text-right">{formatCurrency(it.unit_price)}</TableCell>
                       <TableCell className="text-right">{formatCurrency(it.line_total)}</TableCell>
                     </TableRow>
                   ))}
                 </TableBody>
               </Table>
-              <div className="mt-4 flex justify-end text-lg font-bold">Total: {formatCurrency(view.grand_total)}</div>
+              <div className="mt-4 space-y-1 text-right"><div className="text-lg font-bold">Original total: {formatCurrency(view.grand_total)}</div>{viewReturnTotal>0&&<><div className="text-success">Return value: −{formatCurrency(viewReturnTotal)}</div><div className="font-semibold">Net purchase value: {formatCurrency(Number(view.grand_total)-viewReturnTotal)}</div></>}</div>
+              <div className="mt-5 border-t pt-4"><h3 className="mb-3 font-semibold">Return History</h3><SupplierReturnHistory returns={viewReturns} loading={viewReturnsLoading} error={viewReturnsError || (isDesktop()&&!navigator.onLine ? "Return history needs an internet connection" : null)} purchaseId={view.id}/></div>
               <Button className="mt-4 w-full" variant="outline" onClick={() => printPurchase(view)}><Printer className="mr-1 h-4 w-4" />Print / Download PDF</Button>
             </div>
           )}

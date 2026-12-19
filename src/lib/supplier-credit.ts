@@ -41,17 +41,40 @@ export async function paySupplier(opts: {
   return data;
 }
 
-export type SupplierReturnCredit = { id: string; supplier_id: string; purchase_id: string; return_date: string; return_value: number; cash_refund: number; credit_amount: number; applied_amount: number; reason: string; purchases?: {reference_no: string}; products?: {name: string} };
+export type SupplierReturnCredit = {
+  id: string; supplier_id: string; purchase_id: string; product_id: string;
+  return_date: string; created_at: string; quantity: number; unit_price: number;
+  return_value: number; cash_refund: number; credit_amount: number; applied_amount: number;
+  reason: string; purchases?: {reference_no: string} | null; products?: {name: string; unit?: string} | null;
+};
+export type SupplierReturnAllocation = {
+  id: string; credit_id: string; purchase_id: string; amount: number; created_at: string;
+  purchases?: {reference_no: string} | null;
+};
+export async function fetchSupplierReturnAllocations(creditIds: string[]): Promise<SupplierReturnAllocation[]> {
+  const rows: SupplierReturnAllocation[] = [];
+  for (let start=0; start<creditIds.length; start+=100) {
+    for (let offset=0;;offset+=500) {
+      const {data,error}=await (supabase as any).from("supplier_return_credit_allocations")
+        .select("id,credit_id,purchase_id,amount,created_at,purchases(reference_no)")
+        .in("credit_id",creditIds.slice(start,start+100)).order("id").range(offset,offset+499);
+      if(error) throw error;
+      rows.push(...(data??[]));
+      if((data??[]).length<500) break;
+    }
+  }
+  return rows.sort((a,b)=>a.created_at.localeCompare(b.created_at)||a.id.localeCompare(b.id));
+}
 export function availableSupplierCredit(credits: SupplierReturnCredit[]) {
   return credits.reduce((sum, r) => sum + Math.max(0, Number(r.credit_amount) - Number(r.applied_amount)), 0);
 }
-export async function fetchSupplierReturnCredits(supplierId?: string): Promise<SupplierReturnCredit[]> {
+export async function fetchSupplierReturnCredits(supplierId?: string, purchaseId?: string): Promise<SupplierReturnCredit[]> {
   const rows: SupplierReturnCredit[] = [];
   for (let offset=0;;offset+=500) {
-    let q=(supabase as any).from("supplier_return_credits").select("*, purchases(reference_no), products(name)").order("id").range(offset,offset+499);
+    let q=(supabase as any).from("supplier_return_credits").select("*, purchases(reference_no), products(name,unit)").order("id").range(offset,offset+499);
     if (supplierId) q=q.eq("supplier_id",supplierId);
+    if (purchaseId) q=q.eq("purchase_id",purchaseId);
     const {data,error}=await q;
-    if (error?.code==="PGRST205" || error?.code==="42P01") return [];
     if (error) throw error;
     rows.push(...(data??[]));
     if ((data??[]).length<500) return rows;

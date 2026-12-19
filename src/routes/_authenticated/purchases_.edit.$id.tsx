@@ -17,6 +17,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { ProductSearchPicker } from "@/components/app/ProductSearchPicker";
 import { PaySupplierDialog } from "@/components/app/PaySupplierDialog";
+import { SupplierReturnHistory } from "@/components/app/SupplierReturnHistory";
+import { fetchSupplierReturnCredits } from "@/lib/supplier-credit";
 import { useAuth } from "@/hooks/useAuth";
 import { Textarea } from "@/components/ui/textarea";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -66,6 +68,13 @@ function EditPurchase() {
       return data as any;
     },
   });
+
+  const {data: invoiceReturns,isLoading: returnsLoading,error: returnsError}=useQuery({
+    queryKey:["supplier-return-credits","purchase",id],
+    queryFn:()=>fetchSupplierReturnCredits(undefined,id),
+  });
+  const returnTotal=(invoiceReturns??[]).reduce((sum,r)=>sum+Number(r.return_value),0);
+  const returnedQuantity=(productId:string)=>(invoiceReturns??[]).filter(r=>r.product_id===productId).reduce((sum,r)=>sum+Number(r.quantity),0);
 
   const { data: paySplits } = useQuery({
     queryKey: ["purchase-payments", id],
@@ -222,12 +231,12 @@ function EditPurchase() {
               onSelect={addLine}
             />
             <Table>
-              <TableHeader><TableRow><TableHead>Product</TableHead><TableHead>Qty</TableHead><TableHead>Unit Price</TableHead><TableHead className="text-right">Total</TableHead><TableHead></TableHead></TableRow></TableHeader>
+              <TableHeader><TableRow><TableHead>Product</TableHead><TableHead>Original qty</TableHead><TableHead>Unit Price</TableHead><TableHead className="text-right">Total</TableHead><TableHead></TableHead></TableRow></TableHeader>
               <TableBody>
                 {lines.map((l, i) => (
                   <TableRow key={`${l.product_id}-${i}`}>
                     <TableCell className="font-medium">{l.name}<span className="ml-1 text-xs text-muted-foreground">({l.unit})</span></TableCell>
-                    <TableCell><Input type="number" min="0" step="any" className="w-24" value={l.quantity} onChange={(e) => updateLine(i, { quantity: +e.target.value })} /></TableCell>
+                    <TableCell><Input type="number" min="0" step="any" className="w-24" value={l.quantity} onChange={(e) => updateLine(i, { quantity: +e.target.value })} />{returnedQuantity(l.product_id)>0&&<div className="mt-1 text-xs text-success">Returned: {returnedQuantity(l.product_id)}<br/>Net received: {Number(l.quantity)-returnedQuantity(l.product_id)}</div>}</TableCell>
                     <TableCell><Input type="number" min="0" step="0.01" className="w-28" value={l.unit_price} onChange={(e) => updateLine(i, { unit_price: +e.target.value })} /></TableCell>
                     <TableCell className="text-right font-medium">{formatCurrency(l.quantity * l.unit_price)}</TableCell>
                     <TableCell><Button variant="ghost" size="icon" onClick={() => removeLine(i)}><Trash2 className="h-4 w-4 text-destructive" /></Button></TableCell>
@@ -251,8 +260,9 @@ function EditPurchase() {
             <div className="space-y-2"><Label>Purchase Date *</Label><Input type="date" value={date} onChange={(e) => setDate(e.target.value)} /></div>
             <div className="space-y-2"><Label>Notes</Label><Input value={notes} onChange={(e) => setNotes(e.target.value)} /></div>
             <div className="flex items-center justify-between border-t border-border pt-4 text-lg font-bold">
-              <span>Grand Total</span><span>{formatCurrency(grandTotal)}</span>
+              <span>Original Grand Total</span><span>{formatCurrency(grandTotal)}</span>
             </div>
+            {returnTotal>0&&<div className="space-y-1 text-sm"><div className="flex justify-between"><span>Recorded returns</span><span className="text-success">−{formatCurrency(returnTotal)}</span></div><div className="flex justify-between font-semibold"><span>Net purchase value</span><span>{formatCurrency(storedGrandTotal-returnTotal)}</span></div><p className="text-xs text-muted-foreground">Returns already reduce stock and supplier dues. Do not reduce the original quantity again.</p></div>}
             <Button className="w-full" onClick={() => save.mutate()} disabled={save.isPending || !isAdmin || !purchase}>
               {save.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}Update Purchase
             </Button>
@@ -324,6 +334,9 @@ function EditPurchase() {
           </CardContent>
         </Card>
       </div>
+      <Card className="mt-4"><CardHeader><CardTitle className="text-base">Purchase Return History</CardTitle></CardHeader><CardContent>
+        <SupplierReturnHistory returns={invoiceReturns} loading={returnsLoading} error={returnsError} purchaseId={id}/>
+      </CardContent></Card>
       {purchase?.supplier_id && (
         <PaySupplierDialog
           open={paymentOpen}

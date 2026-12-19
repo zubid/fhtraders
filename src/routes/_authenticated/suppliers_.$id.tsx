@@ -14,6 +14,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { PageHeader } from "@/components/app/PageHeader";
 import { PaymentStatusBadge } from "@/components/app/PaymentStatusBadge";
 import { PaySupplierDialog } from "@/components/app/PaySupplierDialog";
+import { SupplierReturnHistory } from "@/components/app/SupplierReturnHistory";
 import { purchaseBalance, METHOD_LABELS, fetchSupplierReturnCredits, availableSupplierCredit } from "@/lib/supplier-credit";
 import { buildSupplierLedger, supplierStatementPeriod } from "@/lib/supplier-ledger";
 import { formatCurrency, formatDate, downloadCSV } from "@/lib/format";
@@ -52,26 +53,28 @@ function SupplierProfile() {
   const { data: purchases, isLoading: purchasesLoading, error: purchasesError } = useQuery({
     queryKey: ["supplier-purchases", id],
     queryFn: async () => {
-      const { data, error } = await supabase
-        .from("purchases")
-        .select("*, purchase_items(id, quantity, unit_price, line_total, products(name, unit))")
-        .eq("supplier_id", id)
-        .order("purchase_date", { ascending: false });
-      if (error) throw error;
-      return data as any[];
+      const rows:any[]=[];
+      for(let offset=0;;offset+=500){
+        const {data,error}=await supabase.from("purchases")
+          .select("*, purchase_items(id, quantity, unit_price, line_total, products(name, unit))")
+          .eq("supplier_id",id).order("purchase_date",{ascending:false}).order("id").range(offset,offset+499);
+        if(error) throw error;
+        rows.push(...(data??[])); if((data??[]).length<500) return rows;
+      }
     },
   });
 
   const { data: payments, isLoading: paymentsLoading, error: paymentsError } = useQuery({
   queryKey: ["supplier-payments-list", id],
   queryFn: async () => {
-    const { data, error } = await (supabase.from("supplier_payments" as any) as any)
-      .select("*, purchases(reference_no)")
-      .eq("supplier_id", id)
-      .order("payment_date", { ascending: true })
-      .order("created_at", { ascending: true });
-    if (error) throw error;
-    return (data ?? []) as any[];
+    const rows:any[]=[];
+    for(let offset=0;;offset+=500){
+      const {data,error}=await (supabase.from("supplier_payments" as any) as any)
+        .select("*, purchases(reference_no)").eq("supplier_id",id)
+        .order("payment_date").order("created_at").order("id").range(offset,offset+499);
+      if(error) throw error;
+      rows.push(...(data??[])); if((data??[]).length<500) return rows;
+    }
   },
 });
 
@@ -107,7 +110,7 @@ function SupplierProfile() {
       ["From", from || "Beginning"], ["To", to || "Latest"],
       ["Opening Payable", period.opening.toFixed(2)],
       [],
-      ["Date", "Type", "Reference", "Purchase (Debit)", "Payment (Credit)", "Running Payable", "Note"],
+      ["Date", "Type", "Reference", "Debit", "Credit", "Running Payable", "Note"],
       ...period.rows.map(e => [e.date, e.type, e.reference, e.debit || "", e.credit || "", e.balance.toFixed(2), e.note]),
       [],
       ["Total Purchases", period.purchases.toFixed(2)],
@@ -132,20 +135,27 @@ function SupplierProfile() {
         actions={
           <div className="flex gap-2">
             <Button variant="outline" onClick={exportStatement} disabled={!statementReady || Math.abs(statement.discrepancy) > 0.009}><Download className="mr-1 h-4 w-4" />Statement (CSV)</Button>
-            <Button onClick={() => setPayOpen(true)}><HandCoins className="mr-1 h-4 w-4" />Pay Supplier</Button>
+            <Button disabled={!statementReady || outstanding <= 0.001} onClick={() => setPayOpen(true)}><HandCoins className="mr-1 h-4 w-4" />Pay Supplier</Button>
           </div>
         }
       />
 
       <div className="mb-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <Card><CardContent className="pt-6"><p className="text-sm text-muted-foreground">{outstanding < -0.009 ? "Supplier credit owed to us" : "Payable Balance"}</p><p className={`mt-1 text-2xl font-bold ${outstanding > 0 ? "text-destructive" : "text-success"}`}>{formatCurrency(Math.abs(outstanding))}</p></CardContent></Card>
+        <Card><CardContent className="pt-6"><p className="text-sm text-muted-foreground">{outstanding < -0.009 ? "Supplier credit owed to us" : "Payable Balance"}</p><p className={`mt-1 text-2xl font-bold ${outstanding > 0 ? "text-destructive" : "text-success"}`}>{statementReady ? formatCurrency(Math.abs(outstanding)) : "—"}</p></CardContent></Card>
         <Card><CardContent className="pt-6"><p className="text-sm text-muted-foreground">Lifetime Purchases</p><p className="mt-1 text-2xl font-bold">{formatCurrency(lifetime)}</p></CardContent></Card>
         <Card><CardContent className="pt-6"><p className="text-sm text-muted-foreground">Total Paid</p><p className="mt-1 text-2xl font-bold text-success">{formatCurrency(paid)}</p></CardContent></Card>
         <Card><CardContent className="pt-6"><p className="text-sm text-muted-foreground">Total Purchases</p><p className="mt-1 text-2xl font-bold">{orders}</p></CardContent></Card>
       </div>
 
+      {!statementReady && <p className="mb-4 text-sm text-muted-foreground">{purchasesError || paymentsError || returnsError ? "Unable to load complete supplier figures. Refresh before making payments." : "Loading complete supplier figures…"}</p>}
+      {statementReady && statement.totalReturns > 0 && <Card className="mb-4"><CardContent className="grid gap-3 pt-4 sm:grid-cols-2 lg:grid-cols-4">
+        <div><p className="text-xs text-muted-foreground">Total purchase returns</p><p className="font-semibold">{formatCurrency(statement.totalReturns)}</p></div>
+        <div><p className="text-xs text-muted-foreground">Actual cash refunds</p><p className="font-semibold">{formatCurrency(statement.totalRefunds)}</p></div>
+        <div><p className="text-xs text-muted-foreground">Net return credit</p><p className="font-semibold text-success">{formatCurrency(statement.totalReturns-statement.totalRefunds)}</p></div>
+        <div><p className="text-xs text-muted-foreground">Available credit</p><p className="font-semibold">{formatCurrency(unallocatedCredit)}</p></div>
+      </CardContent></Card>}
       <Tabs defaultValue="overview">
-        <TabsList>
+        <TabsList className="flex-wrap h-auto">
           <TabsTrigger value="overview">Overview</TabsTrigger>
           <TabsTrigger value="purchases">Purchases</TabsTrigger>
           <TabsTrigger value="payments">Payments</TabsTrigger>
@@ -193,7 +203,7 @@ function SupplierProfile() {
                     <Table>
                       <TableHeader><TableRow>
                         <TableHead>Reference</TableHead><TableHead>Date</TableHead><TableHead className="text-right">Items</TableHead>
-                        <TableHead className="text-right">Total</TableHead><TableHead className="text-right">Paid</TableHead>
+                        <TableHead className="text-right">Total</TableHead><TableHead className="text-right">Cash paid</TableHead><TableHead className="text-right">Return credit applied</TableHead>
                         <TableHead className="text-right">Balance</TableHead><TableHead>Status</TableHead>
                       </TableRow></TableHeader>
                       <TableBody>
@@ -204,6 +214,7 @@ function SupplierProfile() {
                             <TableCell className="text-right">{p.purchase_items?.length ?? 0}</TableCell>
                             <TableCell className="text-right font-medium">{formatCurrency(p.grand_total)}</TableCell>
                             <TableCell className="text-right text-success">{formatCurrency(p.amount_paid)}</TableCell>
+                            <TableCell className="text-right">{formatCurrency(Number(p.supplier_credit_applied??0))}</TableCell>
                             <TableCell className="text-right">{formatCurrency(purchaseBalance(p))}</TableCell>
                             <TableCell><PaymentStatusBadge status={p.payment_status} /></TableCell>
                           </TableRow>
@@ -224,10 +235,10 @@ function SupplierProfile() {
           </Card>
         </TabsContent>
 
-        <TabsContent value="returns"><Card><CardContent className="pt-6">
-          <p className="mb-3 font-semibold">Available supplier credit: {formatCurrency(unallocatedCredit)}</p>
-          {(returnCredits??[]).length===0?<p className="text-muted-foreground">No supplier returns recorded.</p>:<div className="overflow-x-auto"><Table><TableHeader><TableRow>{["Date","Purchase","Product","Returned value","Cash refunded","Credit applied","Available"].map(h=><TableHead key={h}>{h}</TableHead>)}</TableRow></TableHeader><TableBody>{returnCredits?.map(r=><TableRow key={r.id}><TableCell>{formatDate(r.return_date)}</TableCell><TableCell>{r.purchases?.reference_no}</TableCell><TableCell>{r.products?.name}</TableCell><TableCell>{formatCurrency(r.return_value)}</TableCell><TableCell>{formatCurrency(r.cash_refund)}</TableCell><TableCell>{formatCurrency(r.applied_amount)}</TableCell><TableCell>{formatCurrency(Number(r.credit_amount)-Number(r.applied_amount))}</TableCell></TableRow>)}</TableBody></Table></div>}
-        </CardContent></Card></TabsContent>
+        <TabsContent value="returns">
+          <Card><CardHeader><CardTitle className="text-base">Return History & Supplier Credit</CardTitle></CardHeader>
+          <CardContent><SupplierReturnHistory returns={returnCredits} loading={returnsLoading} error={returnsError}/></CardContent></Card>
+        </TabsContent>
         <TabsContent value="payments">
           <Card>
             <CardContent className="pt-6">
@@ -280,7 +291,7 @@ function SupplierProfile() {
               </div>
               <div className="overflow-x-auto">
                 <Table>
-                  <TableHeader><TableRow><TableHead>Date</TableHead><TableHead>Type</TableHead><TableHead>Reference</TableHead><TableHead className="text-right">Purchase</TableHead><TableHead className="text-right">Payment</TableHead><TableHead className="text-right">Balance</TableHead><TableHead>Details</TableHead></TableRow></TableHeader>
+                  <TableHeader><TableRow><TableHead>Date</TableHead><TableHead>Type</TableHead><TableHead>Reference</TableHead><TableHead className="text-right">Debit</TableHead><TableHead className="text-right">Credit</TableHead><TableHead className="text-right">Balance</TableHead><TableHead>Details</TableHead></TableRow></TableHeader>
                   <TableBody>{period.rows.map(e => <TableRow key={e.id}>
                     <TableCell>{formatDate(e.date)}</TableCell><TableCell>{e.type}</TableCell><TableCell className="font-mono text-xs">{e.reference}</TableCell>
                     <TableCell className="text-right">{e.debit ? formatCurrency(e.debit) : "—"}</TableCell>
