@@ -1,3 +1,5 @@
+> Update: the 19 December historical purchase corrections migration supersedes the historical edit/removal block. See [Historical purchase corrections](HISTORICAL-PURCHASE-CORRECTIONS.md) for the current behavior.
+
 # Purchase cost integrity — 17 December 2026
 
 ## Deployment

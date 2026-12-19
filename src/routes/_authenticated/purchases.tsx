@@ -66,6 +66,20 @@ function PurchasesPage() {
       return [...pendingLocal, ...cloudRows] as any[];
     },
   });
+  const { data: costReviews } = useQuery({
+    queryKey: ["pending-purchase-cost-reviews"],
+    enabled: isAdmin && (!isDesktop() || navigator.onLine),
+    retry: false,
+    queryFn: async () => {
+      const { data, error } = await (supabase as any).from("purchase_cost_correction_reviews")
+        .select("id,purchase_reference,purchase_id,product_name,valuation_replayed,historical_shortfall,reason,created_at")
+        .is("reviewed_at", null).order("created_at", { ascending: false }).limit(25);
+      // Deploy the frontend independently of the SQL migration.
+      if (error?.code === "42P01" || error?.code === "PGRST205") return [];
+      if (error) throw error;
+      return data ?? [];
+    },
+  });
   const { data: vaultUsers } = useQuery({
     queryKey: ["vault_users_active"],
     queryFn: async () =>
@@ -90,7 +104,7 @@ function PurchasesPage() {
     onSuccess: () => {
       qc.invalidateQueries();
       setToDelete(null);
-      toast.success("Purchase deleted and stock reversed");
+      toast.success("Purchase deleted and stock reversed. Check the costing review for historical corrections.");
     },
     onError: (e: Error) => toast.error(e.message),
   });
@@ -102,6 +116,30 @@ function PurchasesPage() {
         description="Stock in — record supplier purchases"
         actions={<Button asChild><Link to="/purchases/new"><Plus className="mr-1 h-4 w-4" />New Purchase</Link></Button>}
       />
+      {isAdmin && !!costReviews?.length && (
+        <Card className="mb-4 border-warning p-4">
+          <details>
+            <summary className="cursor-pointer font-medium text-warning">
+              Historical purchase costing reviews ({costReviews.length === 25 ? "25+" : costReviews.length})
+            </summary>
+            <p className="mt-2 text-sm text-muted-foreground">Stock corrections are recorded. Review historical sale costs; where valuation could not be proven, the previous average was retained.</p>
+            <div className="mt-2 max-h-64 overflow-auto">
+              <Table>
+                <TableHeader><TableRow><TableHead>Purchase</TableHead><TableHead>Product</TableHead><TableHead>Review</TableHead></TableRow></TableHeader>
+                <TableBody>
+                  {costReviews.map((review: any) => (
+                    <TableRow key={review.id}>
+                      <TableCell>{review.purchase_reference ?? review.purchase_id.slice(0, 8)}</TableCell>
+                      <TableCell>{review.product_name}</TableCell>
+                      <TableCell className="text-xs">{review.reason}{Number(review.historical_shortfall) > 0 ? ` Historical shortage: ${review.historical_shortfall}.` : ""}</TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
+          </details>
+        </Card>
+      )}
       <Card className="p-4">
         <div className="mb-4 flex flex-wrap items-end gap-3">
           <div><label className="text-xs text-muted-foreground">From</label><Input type="date" value={from} onChange={(e) => setFrom(e.target.value)} /></div>
@@ -201,7 +239,7 @@ function PurchasesPage() {
         open={!!toDelete}
         onOpenChange={(v) => !v && setToDelete(null)}
         title="Delete purchase?"
-        description="This reverses the stock that was added by this purchase."
+        description="This reverses the stock added by this purchase. Historical valuation will be recalculated when the history supports it; uncertain costs are flagged for review. Existing sale and payment history is not rewritten."
         onConfirm={() => toDelete && del.mutate(toDelete.id)}
       />
 

@@ -201,7 +201,7 @@ function EditPurchase() {
       });
       if (error) throw error;
     },
-    onSuccess: () => { qc.invalidateQueries(); toast.success("Purchase updated"); allowNavigation(); navigate({ to: "/purchases" }); },
+    onSuccess: () => { qc.invalidateQueries(); toast.success("Purchase updated. Historical costing corrections may require review in Purchases."); allowNavigation(); navigate({ to: "/purchases" }); },
     onError: (e: Error) => toast.error(e.message),
   });
 

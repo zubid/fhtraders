@@ -21,22 +21,17 @@ BEGIN
     RAISE EXCEPTION 'FAIL duplicate accepted';
   EXCEPTION WHEN OTHERS THEN IF SQLERRM NOT LIKE 'Duplicate product in purchase%' THEN RAISE; END IF;
   END;
-  -- Unrelated inventory movement (e.g. sale) must invalidate exact reversal.
+  -- An unsupported later adjustment prevents confident replay, not the correction.
   UPDATE public.products SET current_stock=current_stock-3 WHERE id=p;
-  BEGIN
-    DELETE FROM public.purchase_items WHERE id=i;
-    RAISE EXCEPTION 'FAIL historical delete accepted';
-  EXCEPTION WHEN OTHERS THEN IF SQLERRM NOT LIKE 'Purchase cost protection:%' THEN RAISE; END IF;
-  END;
-  BEGIN
-    UPDATE public.purchase_items SET unit_price=9999 WHERE id=i;
-    RAISE EXCEPTION 'FAIL historical edit accepted';
-  EXCEPTION WHEN OTHERS THEN IF SQLERRM NOT LIKE 'Purchase cost protection:%' THEN RAISE; END IF;
-  END;
-  IF NOT EXISTS(SELECT 1 FROM public.products WHERE id=p AND current_stock=47 AND abs(avg_cost-(40*100+10*200)::numeric/50)<0.000001) OR
-     NOT EXISTS(SELECT 1 FROM public.purchase_items WHERE id=i AND quantity=10 AND unit_price=200 AND line_total=2000) THEN
-    RAISE EXCEPTION 'FAIL rejected operations changed record';
-  END IF;
+  UPDATE public.purchase_items SET quantity=11,unit_price=250 WHERE id=i;
+  IF NOT EXISTS(SELECT 1 FROM public.products WHERE id=p AND current_stock=48 AND avg_cost=120)
+    OR NOT EXISTS(SELECT 1 FROM public.purchase_items WHERE id=i AND line_total=2750)
+    OR NOT EXISTS(SELECT 1 FROM public.purchase_cost_correction_reviews WHERE purchase_item_id=i AND valuation_replayed=false AND old_quantity=10 AND new_quantity=11)
+    THEN RAISE EXCEPTION 'FAIL historical quantity/price correction or review'; END IF;
+  DELETE FROM public.purchase_items WHERE id=i;
+  IF NOT EXISTS(SELECT 1 FROM public.products WHERE id=p AND current_stock=37 AND avg_cost=120)
+    OR NOT EXISTS(SELECT 1 FROM public.purchase_cost_correction_reviews WHERE purchase_item_id=i AND new_quantity=0 AND valuation_replayed=false)
+    THEN RAISE EXCEPTION 'FAIL historical delete or review'; END IF;
   -- Fresh receipt to a nonpositive stock resets to its own purchase price.
   UPDATE public.products SET current_stock=-1,avg_cost=5000 WHERE id=p;
   INSERT INTO public.purchase_items(id,purchase_id,product_id,quantity,unit_price,line_total) VALUES(i2,h2,p,20,100,2000);
