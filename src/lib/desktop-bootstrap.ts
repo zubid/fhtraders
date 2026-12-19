@@ -29,7 +29,7 @@ export async function bootstrapDesktopReferenceData():Promise<BootstrapResult>{
   fetchAll("categories"),fetchAll("products"),fetchAll("restaurants"),fetchAll("suppliers"),fetchAll("vault_users"),fetchAll("expense_categories"),
   fetchAll("employees"),
   fetchInvoicePages("sales","id,restaurant_id,invoice_no,sale_date,grand_total,amount_received,source,is_voided,sale_items(id,product_id,quantity,unit_price,line_total,cost_price,products(name,unit))",q=>q.not("restaurant_id","is",null).eq("source","manual").eq("is_voided",false)),
-  fetchInvoicePages("purchases","id,supplier_id,reference_no,purchase_date,grand_total,amount_paid,purchase_items(id,product_id,quantity,unit_price,line_total,products(name,unit))",q=>q.not("supplier_id","is",null))
+  fetchInvoicePages("purchases","*,purchase_items(id,product_id,quantity,unit_price,line_total,products(name,unit))",q=>q.not("supplier_id","is",null))
  ]);
 
  const vault_balances=await Promise.all((vaultUsers as any[]).map(async(v:any)=>{const {data,error}=await (supabase.rpc as any)("vault_available_balance",{p_vault_user_id:v.id});if(error)throw error;return {id:v.id,balance:Number(data??0)}}));

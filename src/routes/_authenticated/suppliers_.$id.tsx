@@ -14,7 +14,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { PageHeader } from "@/components/app/PageHeader";
 import { PaymentStatusBadge } from "@/components/app/PaymentStatusBadge";
 import { PaySupplierDialog } from "@/components/app/PaySupplierDialog";
-import { purchaseBalance, METHOD_LABELS } from "@/lib/supplier-credit";
+import { purchaseBalance, METHOD_LABELS, fetchSupplierReturnCredits, availableSupplierCredit } from "@/lib/supplier-credit";
 import { buildSupplierLedger, supplierStatementPeriod } from "@/lib/supplier-ledger";
 import { formatCurrency, formatDate, downloadCSV } from "@/lib/format";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -76,13 +76,17 @@ function SupplierProfile() {
 });
 
 
-  const statement = useMemo(() => buildSupplierLedger(purchases ?? [], payments ?? []), [purchases, payments]);
+  const {data: returnCredits,isLoading: returnsLoading,error: returnsError}=useQuery({
+    queryKey:["supplier-return-credits",id],queryFn:()=>fetchSupplierReturnCredits(id)
+  });
+  const statement = useMemo(() => buildSupplierLedger(purchases ?? [], payments ?? [], returnCredits ?? []), [purchases, payments,returnCredits]);
   const period = useMemo(() => supplierStatementPeriod(statement.rows, from, to), [statement, from, to]);
   const lifetime = statement.totalPurchases;
   const paid = statement.totalPayments;
   const outstanding = statement.expectedBalance;
   const orders = purchases?.length ?? 0;
-  const statementReady = !purchasesLoading && !paymentsLoading && !purchasesError && !paymentsError;
+  const unallocatedCredit=availableSupplierCredit(returnCredits??[]);
+  const statementReady = !purchasesLoading && !paymentsLoading && !purchasesError && !paymentsError && !returnsLoading && !returnsError;
 
   const filtered = useMemo(() => {
     let rows = purchases ?? [];
@@ -108,6 +112,8 @@ function SupplierProfile() {
       [],
       ["Total Purchases", period.purchases.toFixed(2)],
       ["Total Payments", period.payments.toFixed(2)],
+      ["Purchase Returns",period.returns.toFixed(2)],
+      ["Supplier Refunds",period.refunds.toFixed(2)],
       ["Closing Payable", period.closing.toFixed(2)],
       ["Historical payments included", statement.historicalPayments.toFixed(2)],
     ];
@@ -132,7 +138,7 @@ function SupplierProfile() {
       />
 
       <div className="mb-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <Card><CardContent className="pt-6"><p className="text-sm text-muted-foreground">Payable Balance</p><p className={`mt-1 text-2xl font-bold ${outstanding > 0 ? "text-destructive" : "text-success"}`}>{formatCurrency(outstanding)}</p></CardContent></Card>
+        <Card><CardContent className="pt-6"><p className="text-sm text-muted-foreground">{outstanding < -0.009 ? "Supplier credit owed to us" : "Payable Balance"}</p><p className={`mt-1 text-2xl font-bold ${outstanding > 0 ? "text-destructive" : "text-success"}`}>{formatCurrency(Math.abs(outstanding))}</p></CardContent></Card>
         <Card><CardContent className="pt-6"><p className="text-sm text-muted-foreground">Lifetime Purchases</p><p className="mt-1 text-2xl font-bold">{formatCurrency(lifetime)}</p></CardContent></Card>
         <Card><CardContent className="pt-6"><p className="text-sm text-muted-foreground">Total Paid</p><p className="mt-1 text-2xl font-bold text-success">{formatCurrency(paid)}</p></CardContent></Card>
         <Card><CardContent className="pt-6"><p className="text-sm text-muted-foreground">Total Purchases</p><p className="mt-1 text-2xl font-bold">{orders}</p></CardContent></Card>
@@ -143,6 +149,7 @@ function SupplierProfile() {
           <TabsTrigger value="overview">Overview</TabsTrigger>
           <TabsTrigger value="purchases">Purchases</TabsTrigger>
           <TabsTrigger value="payments">Payments</TabsTrigger>
+          <TabsTrigger value="returns">Returns & Credit</TabsTrigger>
           <TabsTrigger value="ledger">Ledger & Statement</TabsTrigger>
         </TabsList>
 
@@ -217,6 +224,10 @@ function SupplierProfile() {
           </Card>
         </TabsContent>
 
+        <TabsContent value="returns"><Card><CardContent className="pt-6">
+          <p className="mb-3 font-semibold">Available supplier credit: {formatCurrency(unallocatedCredit)}</p>
+          {(returnCredits??[]).length===0?<p className="text-muted-foreground">No supplier returns recorded.</p>:<div className="overflow-x-auto"><Table><TableHeader><TableRow>{["Date","Purchase","Product","Returned value","Cash refunded","Credit applied","Available"].map(h=><TableHead key={h}>{h}</TableHead>)}</TableRow></TableHeader><TableBody>{returnCredits?.map(r=><TableRow key={r.id}><TableCell>{formatDate(r.return_date)}</TableCell><TableCell>{r.purchases?.reference_no}</TableCell><TableCell>{r.products?.name}</TableCell><TableCell>{formatCurrency(r.return_value)}</TableCell><TableCell>{formatCurrency(r.cash_refund)}</TableCell><TableCell>{formatCurrency(r.applied_amount)}</TableCell><TableCell>{formatCurrency(Number(r.credit_amount)-Number(r.applied_amount))}</TableCell></TableRow>)}</TableBody></Table></div>}
+        </CardContent></Card></TabsContent>
         <TabsContent value="payments">
           <Card>
             <CardContent className="pt-6">
@@ -257,13 +268,14 @@ function SupplierProfile() {
                 <Button variant="outline" onClick={() => { setFrom(""); setTo(""); }}>All dates</Button>
                 <Button disabled={!statementReady || !!(from && to && from > to) || Math.abs(statement.discrepancy) > 0.009} onClick={exportStatement}><Download className="mr-1 h-4 w-4" />Download Statement (CSV)</Button>
               </div>
-              {!statementReady ? <p className="text-sm text-destructive">{purchasesError || paymentsError ? "Unable to load complete ledger. Statement disabled." : "Loading complete ledger..."}</p> : null}
+              {!statementReady ? <p className="text-sm text-destructive">{purchasesError || paymentsError || returnsError ? "Unable to load complete ledger. Statement disabled." : "Loading complete ledger..."}</p> : null}
               {Math.abs(statement.discrepancy) > 0.009 && <p className="rounded border border-destructive p-3 text-sm text-destructive">Reconciliation difference {formatCurrency(statement.discrepancy)}. Please review purchase/payment history before exporting. No balances have been modified.</p>}
               {statement.historicalPayments > 0 && <p className="rounded border p-3 text-sm text-muted-foreground">Historical payments of {formatCurrency(statement.historicalPayments)} have no individually dated payment records. They are displayed separately at purchase date for reconciliation.</p>}
               <div className="grid gap-3 sm:grid-cols-4">
                 <div><p className="text-xs text-muted-foreground">Opening</p><p className="font-semibold">{formatCurrency(period.opening)}</p></div>
                 <div><p className="text-xs text-muted-foreground">Purchases</p><p className="font-semibold">{formatCurrency(period.purchases)}</p></div>
                 <div><p className="text-xs text-muted-foreground">Payments</p><p className="font-semibold">{formatCurrency(period.payments)}</p></div>
+                <div><p className="text-xs text-muted-foreground">Returns / refunds</p><p className="font-semibold">{formatCurrency(period.returns)} / {formatCurrency(period.refunds)}</p></div>
                 <div><p className="text-xs text-muted-foreground">Closing Payable</p><p className="font-semibold">{formatCurrency(period.closing)}</p></div>
               </div>
               <div className="overflow-x-auto">

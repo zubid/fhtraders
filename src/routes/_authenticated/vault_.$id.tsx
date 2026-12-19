@@ -58,6 +58,10 @@ function VaultDetail() {
     queryFn: async () =>
       ((await (supabase.from("supplier_payments" as any) as any).select("purchase_id,vault_user_id").not("vault_user_id", "is", null)).data ?? []) as any[],
   });
+  const {data: supplierRefunds}=useQuery({queryKey:["vault-supplier-refunds",id],queryFn:async()=>{
+    const {data,error}=await (supabase as any).from("vault_adjustments").select("amount,created_at,reason").eq("vault_user_id",id).eq("adjustment_type","supplier_refund");
+    if(error)throw error;return data??[];
+  }});
   const { data: movements } = useQuery({
     queryKey: ["vault_cash_movements", id],
     queryFn: async () =>
@@ -102,11 +106,14 @@ function VaultDetail() {
   const sumExp = fExp.reduce((s: number, e: any) => s + Number(e.amount), 0);
   const sumCP = fCP.reduce((s: number, c: any) => s + Number(c.amount), 0);
   const sumSplitPay = fSP.reduce((s: number, x: any) => s + Number(x.amount), 0);
+  const fSupplierRefunds=(supplierRefunds??[]).filter((r:any)=>inRange(String(r.created_at).slice(0,10)));
+  const sumSupplierRefunds=fSupplierRefunds.reduce((sum:number,r:any)=>sum+Number(r.amount),0);
   const opening = Number(user?.opening_balance ?? 0);
-  const balance = opening + sumTop + sumCP + activeMovementIn - sumPur - sumSplitPay - sumExp - activeMovementOut;
+  const balance = opening + sumTop + sumCP + activeMovementIn + sumSupplierRefunds - sumPur - sumSplitPay - sumExp - activeMovementOut;
 
   const ledger = useMemo(() => {
     const rows: any[] = [];
+    fSupplierRefunds.forEach((r:any)=>rows.push({date:String(r.created_at).slice(0,10),kind:"Supplier refund",ref:r.reason??"Supplier refund",inflow:Number(r.amount),outflow:0}));
     fTop.forEach((t) => rows.push({ date: t.topup_date, kind: "Top-up", ref: t.note ?? "-", inflow: Number(t.amount), outflow: 0 }));
     fCP.forEach((c: any) => rows.push({ date: c.payment_date, kind: "Restaurant Receipt", ref: c.restaurants?.name ?? c.note ?? "-", inflow: Number(c.amount), outflow: 0 }));
     fPur.forEach((p: any) => rows.push({ date: p.purchase_date, kind: "Purchase", ref: `${p.reference_no} · ${p.suppliers?.name ?? ""}`, inflow: 0, outflow: Number(p.amount_paid ?? 0) }));
@@ -115,7 +122,7 @@ function VaultDetail() {
     fMovements.filter((m:any)=>!m.voided_at).forEach((m:any) => { const incoming=m.destination_vault_user_id===id; rows.push({date:m.movement_date,kind:m.movement_type==="owner_distribution"?(incoming?"Owner Distribution Received":"Owner Distribution"):(incoming?"Internal Transfer In":"Internal Transfer Out"),ref:incoming?(m.source?.name??"-"):(m.destination?.name??"-"),inflow:incoming?Number(m.amount):0,outflow:incoming?0:Number(m.amount)}); });
     rows.sort((a, b) => (a.date < b.date ? 1 : -1));
     return rows;
-  }, [fTop, fPur, fExp, fCP, fSP, fMovements, id]);
+  }, [fTop, fPur, fExp, fCP, fSP, fMovements, fSupplierRefunds, id]);
 
   const ledgerTotalIn = ledger.reduce((sum, row) => sum + Number(row.inflow), 0);
   const ledgerTotalOut = ledger.reduce((sum, row) => sum + Number(row.outflow), 0);

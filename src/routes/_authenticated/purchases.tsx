@@ -181,7 +181,7 @@ function PurchasesPage() {
                     <TableCell className="text-xs text-muted-foreground">{(p as any).vault_users?.name ?? "-"}</TableCell>
                     <TableCell className="text-right">{p.purchase_items?.length ?? 0}</TableCell>
                     <TableCell className="text-right font-medium">{formatCurrency(p.grand_total)}</TableCell>
-                    <TableCell className="text-right text-success">{formatCurrency((p as any).amount_paid ?? 0)}</TableCell>
+                    <TableCell className="text-right text-success">{formatCurrency((p as any).amount_paid ?? 0)}{Number((p as any).supplier_credit_applied??0)>0&&<div className="text-xs text-muted-foreground">+ credit {formatCurrency(Number((p as any).supplier_credit_applied))}</div>}</TableCell>
                     <TableCell className="text-right">{formatCurrency(purchaseBalance(p as any))}</TableCell>
                     <TableCell><PaymentStatusBadge status={(p as any).payment_status ?? "unpaid"} /></TableCell>
                     <TableCell className="text-right">

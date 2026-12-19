@@ -1,3 +1,4 @@
+import { fetchSupplierReturnCredits, supplierNetBalances } from "./supplier-credit";
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
@@ -26,7 +27,8 @@ export function useAnalytics(from: string, to: string) {
   const payments = useQuery({ queryKey: ["report-payments", from, to], queryFn: () => query("payments", "id,payment_date,amount,method,note,restaurants(name),sales(invoice_no),vault_users(name)", "payment_date", from, to) });
   const allSales = useQuery({ queryKey: ["report-current-receivables"], queryFn: () => fetchAllPages<any>((from,to) => supabase.from("sales").select("id,restaurant_id,grand_total,amount_received,source,customer_name,is_voided,restaurants(name)").order("id").range(from,to)) });
   const restaurantReceipts = useQuery({ queryKey: ["report-restaurant-receipts"], queryFn: () => fetchRestaurantReceiptRows() });
-  const allPurchases = useQuery({ queryKey: ["report-current-payables"], queryFn: () => query("purchases", "grand_total,amount_paid,suppliers(name)") });
+  const allPurchases = useQuery({ queryKey: ["report-current-payables"], queryFn: () => fetchAllPages<any>((from,to)=>(supabase.from("purchases") as any).select("*,suppliers(name)").order("id").range(from,to)) });
+  const returnCredits = useQuery({queryKey:["supplier-return-credits"],queryFn:()=>fetchSupplierReturnCredits()});
   const products = useQuery({ queryKey: ["report-current-inventory"], queryFn: () => query("products", "id,name,current_stock,avg_cost,reorder_level,categories(name)") });
   const vaultUsers = useQuery({ queryKey: ["report-vault-users"], queryFn: () => query("vault_users", "id,opening_balance,vault_type") });
   const topups = useQuery({ queryKey: ["report-vault-topups"], queryFn: () => query("vault_topups", "vault_user_id,amount") });
@@ -73,7 +75,8 @@ export function useAnalytics(from: string, to: string) {
       if (key !== "walk-in") account.outstanding = Math.max(0,account.sales-account.received);
     }
     const outstanding = [...accountRows.values()].reduce((sum,row)=>sum+row.outstanding,0);
-    const supplierPayables = (allPurchases.data ?? []).reduce((sum, row) => sum + Math.max(Number(row.grand_total) - Number(row.amount_paid), 0), 0);
+    const supplierNets=supplierNetBalances(allPurchases.data??[],returnCredits.data??[]);
+    const supplierPayables=[...supplierNets.values()].reduce((sum,balance)=>sum+Math.max(0,balance),0);
     const customerCashReceived = receipts.reduce((sum, row) => sum + Number(row.amount), 0);
     const generalOperatingExpenses = ex.filter((row) => row.type !== "salary" && expenseClass(row) === "opex").reduce((sum, row) => sum + Number(row.amount), 0);
     const salaries = ex.filter((row) => row.type === "salary").reduce((sum, row) => sum + Number(row.amount), 0);
@@ -100,7 +103,7 @@ export function useAnalytics(from: string, to: string) {
       const movementOut = (cashMovements.data ?? []).filter((x:any) => !x.voided_at && x.source_vault_user_id === user.id).reduce((n:number,x:any)=>n+Number(x.amount),0);
       const supplierRefunds=(refundAdjustments.data??[]).filter((x:any)=>x.vault_user_id===user.id&&x.adjustment_type==="supplier_refund").reduce((n:number,x:any)=>n+Number(x.amount),0);
       const customerRefunds=(refundAdjustments.data??[]).filter((x:any)=>x.vault_user_id===user.id&&x.adjustment_type==="customer_refund").reduce((n:number,x:any)=>n+Number(x.amount),0);
-      return opening + added + received + movementIn - purchaseSpend - splitSpend - expenseSpend - movementOut;
+      return opening + added + received + movementIn + supplierRefunds - purchaseSpend - splitSpend - expenseSpend - movementOut;
     };
     const currentCashOnHand = (vaultUsers.data ?? []).filter((u:any)=>u.vault_type !== "owner_cash").reduce((total,user)=>total+vaultBalance(user),0);
     const ownerCashBalance = (vaultUsers.data ?? []).filter((u:any)=>u.vault_type === "owner_cash").reduce((total,user)=>total+vaultBalance(user),0);
@@ -108,7 +111,7 @@ export function useAnalytics(from: string, to: string) {
     const inventoryAtCost = inventory.reduce((sum, row) => sum + row.inventoryValue, 0);
     const netWorkingCapital = currentCashOnHand + outstanding + inventoryAtCost - supplierPayables;
     const restaurantReceivables = [...accountRows.values()].sort((a,b)=>b.outstanding-a.outstanding);
-    const supplierPayableSummary = [...(allPurchases.data ?? []).reduce((map: Map<string, any>, row: any) => { const name=row.suppliers?.name ?? "Unknown"; const x=map.get(name) ?? {name,purchases:0,paid:0,outstanding:0}; x.purchases += Number(row.grand_total); x.paid += Number(row.amount_paid); x.outstanding += Math.max(Number(row.grand_total)-Number(row.amount_paid),0); return map.set(name,x); }, new Map()).values()].sort((a:any,b:any)=>b.outstanding-a.outstanding);
+    const supplierPayableSummary = [...(allPurchases.data ?? []).reduce((map: Map<string, any>, row: any) => { const name=row.suppliers?.name ?? "Unknown"; const x=map.get(name) ?? {name,purchases:0,paid:0,outstanding:0}; x.purchases += Number(row.grand_total); x.paid += Number(row.amount_paid); x.outstanding = Math.max(0,supplierNets.get(row.supplier_id)??0); return map.set(name,x); }, new Map()).values()].sort((a:any,b:any)=>b.outstanding-a.outstanding);
     const inventoryByCategory = [...inventory.reduce((map: Map<string, number>, row: any) => { const name=row.categories?.name ?? "Uncategorized"; return map.set(name,(map.get(name) ?? 0)+row.inventoryValue); }, new Map()).entries()].map(([name,value])=>({name,value})).sort((a,b)=>b.value-a.value);
     const receiptMethods = [...receipts.reduce((map: Map<string,number>, row:any)=>map.set(row.method ?? "other",(map.get(row.method ?? "other") ?? 0)+Number(row.amount)),new Map()).entries()].map(([name,value])=>({name,value}));
     const expenseBreakdown = (classification: "opex" | "capex") => [...ex.filter((row:any) => expenseClass(row) === classification).reduce((map: Map<string,number>, row:any) => { const name=row.type === "salary" ? "Salaries" : (row.expense_categories?.name ?? "General / Uncategorized"); return map.set(name,(map.get(name) ?? 0)+Number(row.amount)); },new Map()).entries()].map(([name,value])=>({name,value})).sort((a,b)=>b.value-a.value);
@@ -121,7 +124,8 @@ export function useAnalytics(from: string, to: string) {
     // rows on the split payment date. The two representations never overlap.
     const attributedPurchaseSpend = p.filter((row:any)=>!splitIds.has(row.id)).reduce((n,row)=>n+Number(row.amount_paid),0) + (periodSupplierPayments.data ?? []).filter((row:any)=>row.purchase_id && splitIds.has(row.purchase_id)).reduce((n,row)=>n+Number(row.amount),0);
     const ownerDistributions = (periodOwnerDistributions.data ?? []).filter((x:any)=>!x.voided_at && x.movement_type==="owner_distribution").reduce((n:number,x:any)=>n+Number(x.amount),0);
-    const netCashMovement = customerCashReceived + topupTotal - attributedPurchaseSpend - operatingExpenses - capitalExpenditure - ownerDistributions;
+    const periodSupplierRefunds=(returnCredits.data??[]).filter(r=>r.return_date>=from&&r.return_date<=to).reduce((sum,r)=>sum+Number(r.cash_refund),0);
+    const netCashMovement = customerCashReceived + topupTotal + periodSupplierRefunds - attributedPurchaseSpend - operatingExpenses - capitalExpenditure - ownerDistributions;
 
     const byRestaurant = new Map<string, { name: string; sales: number; cost: number; orders: number }>();
     const byCategory = new Map<string, { revenue: number; cost: number }>();
@@ -145,8 +149,8 @@ export function useAnalytics(from: string, to: string) {
       byRestaurant: [...byRestaurant.values()].map((r) => ({ ...r, profit: r.sales - r.cost })).sort((a, b) => b.sales - a.sales),
       byCategory: [...byCategory].map(([name, v]) => ({ name, ...v, profit: v.revenue - v.cost })).sort((a, b) => b.revenue - a.revenue),
     };
-  }, [sales.data, purchases.data, expenses.data, payments.data, allSales.data, restaurantReceipts.data, allPurchases.data, products.data, vaultUsers.data, topups.data, vaultPurchases.data, vaultExpenses.data, allPayments.data, supplierPayments.data, periodTopups.data, periodSupplierPayments.data, cashMovements.data, refundAdjustments.data, periodOwnerDistributions.data]);
+  }, [sales.data, purchases.data, expenses.data, payments.data, allSales.data, restaurantReceipts.data, allPurchases.data, returnCredits.data, products.data, vaultUsers.data, topups.data, vaultPurchases.data, vaultExpenses.data, allPayments.data, supplierPayments.data, periodTopups.data, periodSupplierPayments.data, cashMovements.data, refundAdjustments.data, periodOwnerDistributions.data]);
 
-  const queries = [sales, purchases, expenses, payments, allSales, restaurantReceipts, allPurchases, products, vaultUsers, topups, vaultPurchases, vaultExpenses, allPayments, supplierPayments, periodTopups, periodSupplierPayments, cashMovements, refundAdjustments, periodOwnerDistributions];
+  const queries = [sales, purchases, expenses, payments, allSales, restaurantReceipts, allPurchases, returnCredits, products, vaultUsers, topups, vaultPurchases, vaultExpenses, allPayments, supplierPayments, periodTopups, periodSupplierPayments, cashMovements, refundAdjustments, periodOwnerDistributions];
   return { ...derived, isLoading: queries.some((q) => q.isLoading), receivablesError: allSales.isError || restaurantReceipts.isError };
 }

@@ -36,7 +36,7 @@ export function PaySupplierDialog({
   onSuccess?: () => void;
 }) {
   const qc = useQueryClient();
-  const desktop = isDesktop();
+  const desktop = isDesktop() && !navigator.onLine;
   const [amount, setAmount] = useState<number>(0);
   const [method, setMethod] = useState<string>("cash");
   const [date, setDate] = useState(new Date().toISOString().slice(0, 10));
@@ -48,10 +48,10 @@ export function PaySupplierDialog({
     queryKey: ["unpaid-purchases", supplierId],
     enabled: open && !!supplierId,
     queryFn: async () => {
-      if (desktop) return ((await getDesktopPaymentData())?.purchases ?? []).filter((p:any)=>p.supplier_id===supplierId).map((p:any)=>({...p,payment_status:Number(p.amount_paid)>=Number(p.grand_total)?"paid":Number(p.amount_paid)>0?"partial":"unpaid"}));
+      if (desktop) return ((await getDesktopPaymentData())?.purchases ?? []).filter((p:any)=>p.supplier_id===supplierId).map((p:any)=>({...p,payment_status:purchaseBalance(p)<=0?"paid":Number(p.amount_paid)+Number(p.supplier_credit_applied??0)>0?"partial":"unpaid"}));
       const { data, error } = await supabase
         .from("purchases")
-        .select("id, reference_no, grand_total, amount_paid, purchase_date, payment_status")
+        .select("*")
         .eq("supplier_id", supplierId)
         .order("purchase_date", { ascending: true });
       if (error) throw error;
@@ -97,6 +97,7 @@ export function PaySupplierDialog({
       if (desktop) await createDesktopSupplierPayment({supplier_id:supplierId,amount,method,payment_date:date,note,purchase_id:target==="fifo"?null:target,vault_user_id:vaultUserId}); else await paySupplier({supplierId,amount,method,date,note,purchaseId:target==="fifo"?undefined:target,vaultUserId});
     },
     onSuccess: () => {
+      void qc.invalidateQueries();
       void qc.invalidateQueries({ queryKey: ["purchase-edit"] });
       void qc.invalidateQueries({ queryKey: ["purchase-payments"] });
       void qc.invalidateQueries({ queryKey: ["purchases"] });

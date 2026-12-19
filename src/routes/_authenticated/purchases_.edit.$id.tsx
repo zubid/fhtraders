@@ -169,11 +169,12 @@ function EditPurchase() {
   const grandTotal = lines.reduce((s, l) => s + l.quantity * l.unit_price, 0);
   const storedGrandTotal = Number(purchase?.grand_total ?? 0);
   const alreadyPaid = Number(purchase?.amount_paid ?? 0);
-  const balanceDue = Math.max(0, storedGrandTotal - alreadyPaid);
+  const creditApplied=Number(purchase?.supplier_credit_applied??0);
+  const balanceDue = Math.max(0, storedGrandTotal - alreadyPaid - creditApplied);
   const linkedPaymentTotal = (paySplits ?? []).reduce((sum: number, payment: any) => sum + Number(payment.amount), 0);
   const requiresReconciliation = linkedPaymentTotal > alreadyPaid + 0.01;
   const historicallyOverpaid = alreadyPaid > storedGrandTotal + 0.01;
-  const hasRecordedPayments = alreadyPaid > 0 || (paySplits ?? []).length > 0;
+  const hasRecordedPayments = alreadyPaid > 0 || creditApplied>0 || (paySplits ?? []).length > 0;
 
   const save = useMutation({
     mutationFn: async () => {
@@ -186,8 +187,8 @@ function EditPurchase() {
       if (historicallyOverpaid && grandTotal + 0.001 < storedGrandTotal) {
         throw new Error("Grand Total cannot be lower than its current value while this Purchase requires reconciliation.");
       }
-      if (!historicallyOverpaid && grandTotal + 0.001 < alreadyPaid) {
-        throw new Error("Grand Total cannot be lower than the amount already paid.");
+      if (!historicallyOverpaid && grandTotal + 0.001 < alreadyPaid+creditApplied) {
+        throw new Error("Grand Total cannot be lower than cash payments plus applied supplier credit.");
       }
       if (!isAdmin || !purchase) throw new Error("Administrator required to edit purchases.");
       const outliers = purchaseCostOutliers(lines, products ?? [], (purchase.purchase_items ?? []).map((i: any) => ({product_id:i.product_id,unit_price:Number(i.unit_price)})));
@@ -270,6 +271,7 @@ function EditPurchase() {
             )}
             <div className="flex justify-between"><span>Grand Total</span><strong>{formatCurrency(storedGrandTotal)}</strong></div>
             <div className="flex justify-between"><span>Already Paid</span><strong>{formatCurrency(alreadyPaid)}</strong></div>
+            {creditApplied>0&&<div className="flex justify-between"><span>Supplier Credit Applied</span><strong>{formatCurrency(creditApplied)}</strong></div>}
             <div className="flex justify-between border-t pt-3"><span>Balance Due</span><strong>{formatCurrency(balanceDue)}</strong></div>
             {requiresReconciliation && (
               <div className="rounded-md border border-destructive bg-destructive/10 p-3 text-sm text-destructive">

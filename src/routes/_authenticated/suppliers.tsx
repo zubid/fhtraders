@@ -7,7 +7,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { PageHeader } from "@/components/app/PageHeader";
 import { ConfirmDialog } from "@/components/app/ConfirmDialog";
 import { PaySupplierDialog } from "@/components/app/PaySupplierDialog";
-import { purchaseBalance } from "@/lib/supplier-credit";
+import { supplierNetBalances, fetchSupplierReturnCredits } from "@/lib/supplier-credit";
 import { formatCurrency } from "@/lib/format";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -53,18 +53,17 @@ function SuppliersPage() {
 
   const { data: purchases } = useQuery({
     queryKey: ["purchases-balances"],
-    queryFn: async () =>
-      (await supabase.from("purchases").select("supplier_id,grand_total,amount_paid")).data ?? [],
+    queryFn: async () => {
+      const rows:any[]=[];
+      for(let offset=0;;offset+=500){
+        const {data,error}=await supabase.from("purchases").select("*").order("id").range(offset,offset+499);
+        if(error)throw error; rows.push(...(data??[])); if((data??[]).length<500)return rows;
+      }
+    },
   });
 
-  const balances = useMemo(() => {
-    const map = new Map<string, number>();
-    (purchases ?? []).forEach((p: any) => {
-      if (!p.supplier_id) return;
-      map.set(p.supplier_id, (map.get(p.supplier_id) ?? 0) + purchaseBalance(p));
-    });
-    return map;
-  }, [purchases]);
+  const {data: returnCredits}=useQuery({queryKey:["supplier-return-credits"],queryFn:()=>fetchSupplierReturnCredits()});
+  const balances = useMemo(() => supplierNetBalances(purchases??[],returnCredits??[]),[purchases,returnCredits]);
 
   const filtered = useMemo(
     () =>
@@ -165,7 +164,7 @@ function SuppliersPage() {
                     <TableCell className="text-right">
                       {(balances.get(r.id) ?? 0) > 0.001
                         ? <Badge className="bg-destructive/15 text-destructive border border-destructive/30">{formatCurrency(balances.get(r.id) ?? 0)}</Badge>
-                        : <span className="text-muted-foreground">—</span>}
+                        : (balances.get(r.id)??0)<-0.001 ? <Badge variant="secondary">Credit {formatCurrency(-(balances.get(r.id)??0))}</Badge> : <span className="text-muted-foreground">—</span>}
                     </TableCell>
                     <TableCell className="text-right">
                       {(balances.get(r.id) ?? 0) > 0.001 && (

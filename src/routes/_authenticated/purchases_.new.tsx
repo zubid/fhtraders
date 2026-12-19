@@ -14,7 +14,7 @@ import { Label } from "@/components/ui/label";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { paySupplier, PAYMENT_METHODS, METHOD_LABELS } from "@/lib/supplier-credit";
+import { paySupplier, PAYMENT_METHODS, METHOD_LABELS, fetchSupplierReturnCredits, availableSupplierCredit } from "@/lib/supplier-credit";
 import { ProductSearchPicker } from "@/components/app/ProductSearchPicker";
 import { createDesktopPurchase, getDesktopPurchaseData } from "@/lib/desktop-purchases";
 import { isDesktop } from "@/lib/desktop-pos";
@@ -61,9 +61,11 @@ function NewPurchase() {
   const updateLine = (i: number, patch: Partial<Line>) => setLines(lines.map((l, idx) => (idx === i ? { ...l, ...patch } : l)));
   const removeLine = (i: number) => setLines(lines.filter((_, idx) => idx !== i));
 
+  const {data: supplierCredits}=useQuery({queryKey:["supplier-return-credits",supplierId],enabled:!!supplierId&&(!desktop||navigator.onLine),queryFn:()=>fetchSupplierReturnCredits(supplierId)});
   const grandTotal = lines.reduce((s, l) => s + l.quantity * l.unit_price, 0);
   const amountPaid = splits.reduce((s, p) => s + (Number(p.amount) || 0), 0);
-  const balanceDue = Math.max(0, grandTotal - amountPaid);
+  const creditExpected=Math.min(grandTotal,availableSupplierCredit(supplierCredits??[]));
+  const balanceDue = Math.max(0, grandTotal - amountPaid - creditExpected);
 
   const addSplit = () =>
     setSplits([...splits, { vault_user_id: "", amount: Number(balanceDue.toFixed(2)), method: "cash" }]);
@@ -83,7 +85,7 @@ function NewPurchase() {
       if (activeSplits.some((split) => !split.vault_user_id)) throw new Error("Select the Vault User that paid this amount.");
       if (activeSplits.some((split) => !split.method)) throw new Error("Select a Payment Method for every payment.");
       const paidNow = activeSplits.reduce((s, p) => s + Number(p.amount), 0);
-      if (paidNow > grandTotal + 0.001) throw new Error("Paid amount cannot exceed the grand total");
+      if (paidNow > grandTotal-creditExpected + 0.001) throw new Error("Cash payment cannot exceed the total after available supplier credit");
       if (desktop) {
         const purchase = await createDesktopPurchase({
           supplier_id: supplierId || null,
@@ -234,6 +236,7 @@ function NewPurchase() {
                 </div>
               ))}
               <div className="flex justify-between text-sm"><span>Total Paid</span><span className="font-medium text-success">{formatCurrency(amountPaid)}</span></div>
+              {creditExpected>0&&<div className="flex justify-between text-sm"><span>Available supplier credit (estimated)</span><span>{formatCurrency(creditExpected)}</span></div>}
               <div className="flex justify-between text-sm"><span>Balance Due</span><span className="font-medium">{formatCurrency(balanceDue)}</span></div>
               <p className="text-xs text-muted-foreground">Remaining balance can be paid later from the Suppliers page.</p>
             </div>
