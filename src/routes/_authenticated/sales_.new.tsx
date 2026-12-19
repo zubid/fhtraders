@@ -164,7 +164,7 @@ function NewSale() {
     onSuccess: ({ paymentWarning, offlineLocal }: any) => {
       qc.invalidateQueries();
       if (paymentWarning) {
-        toast.error("Sale was saved, but the initial payment could not be recorded. The Sale remains outstanding. Record the payment from Restaurant Payments.", { duration: 12000 });
+        toast.error("Sale was saved, but the initial payment was not confirmed. Check Payment History and the invoice balance before retrying the same receipt.", { duration: 12000 });
       } else {
         toast.success(offlineLocal ? "Sale saved locally · stock deducted · sync queued" : "Sale saved · stock deducted");
       }

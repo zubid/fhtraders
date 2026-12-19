@@ -3,6 +3,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Loader2 } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
+import { getPendingRestaurantPayment } from "@/lib/restaurant-payment-attempt";
 import { isDesktop } from "@/lib/desktop-pos";
 import { createDesktopRestaurantPayment, getDesktopPaymentData } from "@/lib/desktop-payments";
 import { recordPayment, saleBalance, PAYMENT_METHODS, METHOD_LABELS, fetchRestaurantReceiptRows, fetchAllPages, netReceived } from "@/lib/credit";
@@ -78,6 +79,16 @@ export function ReceivePaymentDialog({
 
   useEffect(() => {
     if (open) {
+      if(!desktop){
+        try {
+          const pending=getPendingRestaurantPayment(restaurantId);
+          if(pending){
+            setTarget(pending.saleId??"fifo"); setAmount(pending.amount);setMethod(pending.method);
+            setDate(pending.date);setNote(pending.note??"");setVaultUserId(pending.vaultUserId);
+            return;
+          }
+        } catch(e){ toast.error(e instanceof Error?e.message:"Could not read pending payment"); }
+      }
       setTarget(presetSaleId ?? "fifo");
       setAmount(0);
       setMethod("cash");
@@ -86,9 +97,17 @@ export function ReceivePaymentDialog({
       const rotator = (vaultUsers ?? []).find((v: any) => v.name.trim().toLowerCase() === "profit or rotator vault");
       setVaultUserId(rotator?.id ?? "");
     }
-  }, [open, presetSaleId, vaultUsers]);
+  }, [open, presetSaleId, restaurantId, desktop]);
+
+  // A vault refresh must not reset the entered payment details.
+  useEffect(() => {
+    if (!open || vaultUserId) return;
+    const rotator=(vaultUsers??[]).find((v:any)=>v.name.trim().toLowerCase()==="profit or rotator vault");
+    if(rotator) setVaultUserId(rotator.id);
+  },[open,vaultUserId,vaultUsers]);
 
   const save = useMutation({
+    retry: false,
     mutationFn: async () => {
       if (balanceUnavailable) throw new Error("Load the complete account balance before recording a payment.");
       if (!vaultUserId) throw new Error("Received By Vault is required");
@@ -99,7 +118,7 @@ export function ReceivePaymentDialog({
       toast.success(desktop ? "Payment saved locally · sync queued" : "Payment recorded");
       onOpenChange(false);
     },
-    onError: (e: Error) => toast.error(e.message),
+    onError: (e: Error) => { qc.invalidateQueries(); toast.error(e.message, {duration: 12000}); },
   });
 
   return (
@@ -118,6 +137,7 @@ export function ReceivePaymentDialog({
               <SelectTrigger><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="fifo">Oldest outstanding (FIFO)</SelectItem>
+                {target!=="fifo"&&!unpaidSales.some(s=>s.id===target)&&<SelectItem value={target}>Selected invoice (confirm pending receipt)</SelectItem>}
                 {unpaidSales.map((s) => (
                   <SelectItem key={s.id} value={s.id}>
                     {s.invoice_no} · {formatDate(s.sale_date)} · due {formatCurrency(saleBalance(s))}

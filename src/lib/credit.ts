@@ -1,4 +1,5 @@
 import { supabase } from "@/integrations/supabase/client";
+import { beginRestaurantPaymentAttempt, finishRestaurantPaymentAttempt, isDefinitePaymentRejection, type RestaurantPaymentInput } from "@/lib/restaurant-payment-attempt";
 
 export type PaymentStatus = "paid" | "partial" | "unpaid";
 
@@ -233,43 +234,44 @@ export async function recomputeRestaurantBalances(restaurantId: string | null) {
   }
 }
 
-/** Record a payment: insert ledger row, then recompute balances for the restaurant. */
-export async function recordPayment(opts: {
-  restaurantId: string;
-  amount: number;
-  method: string;
-  date: string;
-  note?: string;
-  saleId?: string;
-  vaultUserId: string;
-}) {
+/**
+ * Record one receipt and its invoice allocations in a single existing database
+ * transaction. The desktop RPC accepts a nullable device_id for online clients.
+ * A stable operation ID is retained if the response is lost, so a retry cannot
+ * insert a second receipt. Never compensate by deleting a committed payment.
+ */
+export async function recordPayment(opts: RestaurantPaymentInput) {
   const { restaurantId, amount, method, date, note, saleId, vaultUserId } = opts;
-  if (amount <= 0) throw new Error("Amount must be greater than zero");
+  if (!Number.isFinite(amount) || amount <= 0) throw new Error("Amount must be greater than zero");
+  if (!restaurantId || !date || !method) throw new Error("Restaurant, payment date and method are required");
   if (!vaultUserId) throw new Error("A Business Cash Vault is required for every new Restaurant Payment");
 
-  const { data: userData } = await supabase.auth.getUser();
-
-  const { data: payment, error: pErr } = await (supabase.from("payments") as any).insert({
-    restaurant_id: restaurantId,
-    sale_id: saleId ?? null,
-    amount,
-    method,
-    payment_date: date,
-    note: note || null,
-    created_by: userData.user?.id ?? null,
-    vault_user_id: vaultUserId,
-  }).select("id").single();
-  if (pErr) throw pErr;
-
+  const operationId = beginRestaurantPaymentAttempt(opts);
   try {
-    await recomputeRestaurantBalances(restaurantId);
+    const { data, error } = await (supabase.rpc as any)("sync_restaurant_payment", {
+      p_operation_id: operationId,
+      p_device_id: null,
+      p_local_payment_id: operationId,
+      p_restaurant_id: restaurantId,
+      p_amount: amount,
+      p_method: method,
+      p_payment_date: date,
+      p_note: note?.trim() || null,
+      p_preferred_sale_id: saleId ?? null,
+      p_vault_user_id: vaultUserId,
+    });
+    if (error) throw error;
+    if (!data?.id) throw new Error("Server did not return a payment confirmation");
+    finishRestaurantPaymentAttempt(opts, operationId);
+    return data;
   } catch (error) {
-    // Do not leave a ledger row whose corresponding sale balance was not rebuilt.
-    // This compensates for the client workflow not being a database transaction.
-    const { error: rollbackError } = await supabase.from("payments").delete().eq("id", payment.id);
-    if (rollbackError) throw new Error(`Payment balance recomputation failed and the payment could not be rolled back: ${rollbackError.message}`);
-    await recomputeRestaurantBalances(restaurantId);
-    throw error;
+    if (isDefinitePaymentRejection(error)) {
+      // PostgreSQL rejected the transaction; it did not commit a receipt.
+      finishRestaurantPaymentAttempt(opts, operationId);
+      throw error;
+    }
+    // Transport failures can happen after commit. Keep the operation ID.
+    throw new Error("Could not confirm payment. Retry with exactly the same details to confirm the receipt; the same transaction ID prevents duplication. Check Payment History before changing anything.");
   }
 }
 
