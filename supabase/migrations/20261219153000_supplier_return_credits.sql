@@ -134,7 +134,7 @@ BEGIN
   IF abs(line_total-h.grand_total)<0.01 THEN PERFORM public.apply_supplier_return_credits(h.supplier_id,NULL); END IF;
   RETURN NEW;
 END;
-$;
+$$;
 DROP TRIGGER IF EXISTS trg_apply_supplier_credit_new_purchase ON public.purchases;
 DROP TRIGGER IF EXISTS a_apply_supplier_credit_new_purchase ON public.purchase_items;
 CREATE TRIGGER a_apply_supplier_credit_new_purchase AFTER INSERT ON public.purchase_items
