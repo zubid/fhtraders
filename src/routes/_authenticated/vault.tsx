@@ -19,6 +19,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
+import { fetchAllPages } from "@/lib/pagination";
+import { purchaseCashEvents, vaultTotals } from "@/lib/vault-accounting";
 import { isDesktop } from "@/lib/desktop-pos";
 import { createDesktopCashMovement, createDesktopVaultTopup, getLocalVaultOps } from "@/lib/desktop-expenses-vault";
 
@@ -40,29 +42,44 @@ function VaultPage() {
   const [top, setTop] = useState({ amount: 0, topup_date: today(), note: "" });
   const [movement, setMovement] = useState({ movement_type: "internal_transfer", source: "", destination: "", amount: 0, movement_date: today(), note: "" });
 
-  const get = (key: string, table: string, select = "*") => useQuery<any[]>({ queryKey: [key], queryFn: async () => { if(desktop&&!navigator.onLine){if(table==="vault_users")return localVaultOps?.balances??[];if(table==="vault_topups")return localVaultOps?.topups??[];return [];}const { data, error } = await (supabase.from(table as any) as any).select(select); if (error){if(desktop)return [];throw error;}return (data ?? []) as any[]; } });
-  const { data: users, isLoading } = get("vault_users", "vault_users");
-  const { data: topups } = get("vault_topups", "vault_topups");
-  const { data: purchases } = get("vault_purchases_all", "purchases", "id,vault_user_id,amount_paid");
-  const { data: expenses } = get("vault_expenses_all", "expenses", "id,vault_user_id,amount");
-  const { data: receipts } = get("vault_customer_payments_all", "payments", "id,vault_user_id,amount");
-  const { data: supplierPayments } = get("vault_supplier_payments_all", "supplier_payments", "id,vault_user_id,amount,purchase_id");
-  const { data: refundAdjustments } = get("vault_refund_adjustments_all", "vault_adjustments", "id,vault_user_id,amount,adjustment_type");
-  const { data: movements } = useQuery<any[]>({ queryKey: ["vault_cash_movements",desktop], queryFn: async () => { const local=desktop?(localVaultOps?.movements??[]):[];if(desktop&&!navigator.onLine)return local;const { data, error } = await (supabase.from("vault_cash_movements" as any) as any).select("*").order("movement_date", { ascending: false }).order("created_at", { ascending: false }); if(error){if(desktop)return local;throw error;}return [...local.filter((x:any)=>x.sync_status!=="synced"),...(data??[])]; } });
-
-  const splitIds = useMemo(() => { const map = new Map<string, Set<string>>(); for (const x of supplierPayments ?? []) if (x.purchase_id && x.vault_user_id) { if (!map.has(x.purchase_id)) map.set(x.purchase_id, new Set()); map.get(x.purchase_id)!.add(x.vault_user_id); } return new Set([...map].filter(([, ids]) => ids.size > 1).map(([id]) => id)); }, [supplierPayments]);
-  const sums = (id: string) => {
-    const topup = (topups ?? []).filter(x => x.vault_user_id === id).reduce((n,x)=>n+Number(x.amount),0);
-    const received = (receipts ?? []).filter(x => x.vault_user_id === id).reduce((n,x)=>n+Number(x.amount),0);
-    const purchase = (purchases ?? []).filter(x => x.vault_user_id === id && !splitIds.has(x.id)).reduce((n,x)=>n+Number(x.amount_paid),0);
-    const split = (supplierPayments ?? []).filter(x => x.vault_user_id === id && x.purchase_id && splitIds.has(x.purchase_id)).reduce((n,x)=>n+Number(x.amount),0);
-    const expense = (expenses ?? []).filter(x => x.vault_user_id === id).reduce((n,x)=>n+Number(x.amount),0);
-    const cashIn = (movements ?? []).filter(x => !x.voided_at && x.destination_vault_user_id === id).reduce((n,x)=>n+Number(x.amount),0);
-    const cashOut = (movements ?? []).filter(x => !x.voided_at && x.source_vault_user_id === id).reduce((n,x)=>n+Number(x.amount),0);
-    const supplierRefunds=(refundAdjustments??[]).filter((x:any)=>x.vault_user_id===id&&x.adjustment_type==="supplier_refund").reduce((n:number,x:any)=>n+Number(x.amount),0);
-    const customerRefunds=(refundAdjustments??[]).filter((x:any)=>x.vault_user_id===id&&x.adjustment_type==="customer_refund").reduce((n:number,x:any)=>n+Number(x.amount),0);
-    return { topup, received, spend: purchase + split + expense, cashIn: cashIn+supplierRefunds, cashOut: cashOut+customerRefunds };
-  };
+  const useVaultQuery = (key: string, table: string, select = "*") => useQuery<any[]>({
+    queryKey: [key],
+    queryFn: async () => {
+      if (desktop && !navigator.onLine) {
+        if (table === "vault_users") return localVaultOps?.balances ?? [];
+        if (table === "vault_topups") return localVaultOps?.topups ?? [];
+        return [];
+      }
+      return fetchAllPages<any>((from, to) => (supabase.from(table as any) as any).select(select).order("id").range(from, to));
+    },
+  });
+  const usersQuery = useVaultQuery("vault_users", "vault_users");
+  const topupsQuery = useVaultQuery("vault_topups", "vault_topups");
+  const purchasesQuery = useVaultQuery("vault_purchases_all", "purchases", "id,vault_user_id,amount_paid,purchase_date,reference_no");
+  const expensesQuery = useVaultQuery("vault_expenses_all", "expenses", "id,vault_user_id,amount");
+  const receiptsQuery = useVaultQuery("vault_customer_payments_all", "payments", "id,vault_user_id,amount");
+  const supplierQuery = useVaultQuery("vault_supplier_payments_all", "supplier_payments", "id,vault_user_id,amount,purchase_id,payment_date");
+  const refundQuery = useVaultQuery("vault_refund_adjustments_all", "vault_adjustments", "id,vault_user_id,amount,adjustment_type");
+  const movementQuery = useQuery<any[]>({
+    queryKey: ["vault_cash_movements", desktop],
+    queryFn: async () => {
+      const local = desktop ? (localVaultOps?.movements ?? []) : [];
+      if (desktop && !navigator.onLine) return local;
+      const remote = await fetchAllPages<any>((from, to) => (supabase.from("vault_cash_movements" as any) as any).select("*").order("id").range(from, to));
+      return [...local.filter((x:any) => x.sync_status !== "synced" && !remote.some(r => r.id === x.id)), ...remote]
+        .sort((a,b) => String(b.movement_date).localeCompare(String(a.movement_date)) || String(b.created_at).localeCompare(String(a.created_at)));
+    },
+  });
+  const queries = [usersQuery, topupsQuery, purchasesQuery, expensesQuery, receiptsQuery, supplierQuery, refundQuery, movementQuery];
+  const isLoading = queries.some(q => q.isPending);
+  const isError = queries.some(q => q.isError);
+  const users = usersQuery.data;
+  const movements = movementQuery.data;
+  const purchaseEvents = useMemo(() => purchaseCashEvents(purchasesQuery.data ?? [], supplierQuery.data ?? []), [purchasesQuery.data, supplierQuery.data]);
+  const sums = (id: string) => vaultTotals(id, {
+    topups: topupsQuery.data ?? [], receipts: receiptsQuery.data ?? [], expenses: expensesQuery.data ?? [],
+    purchaseEvents, movements: movements ?? [], refunds: refundQuery.data ?? [],
+  });
   const rows: any[] = desktop&&localVaultOps?.balances ? localVaultOps.balances.map((u:any)=>({...u,opening_balance:0,topup:0,received:0,cashIn:0,cashOut:0,spend:0,balance:Number(u.balance||0)})) : (users ?? []).map(u => { const s=sums(u.id); return { ...u, ...s, balance:Number(u.opening_balance)+s.topup+s.received+s.cashIn-s.cashOut-s.spend }; });
   const businessCash = rows.filter(x=>x.vault_type!=="owner_cash").reduce((n,x)=>n+x.balance,0);
   const ownerCash = rows.filter(x=>x.vault_type==="owner_cash").reduce((n,x)=>n+x.balance,0);
@@ -85,6 +102,8 @@ function VaultPage() {
   const exportExcel=()=>downloadExcel(`vault-users-${today()}`,["Name","Vault Type","Opening","External Top-ups","Receipts","Cash Movement In","Cash Movement Out","Business Spend","Balance"],exportRows,"Vault Users");
   const printAll=()=>printReport({title:"Vault Cash Report",subtitle:`Generated ${formatDate(today())}`,columns:[{key:"name",label:"Name"},{key:"type",label:"Vault Type"},{key:"in",label:"Movement In",align:"right"},{key:"out",label:"Movement Out",align:"right"},{key:"balance",label:"Balance",align:"right"}],rows:rows.map(x=>({name:x.name,type:labelType(x.vault_type),in:formatCurrency(x.cashIn),out:formatCurrency(x.cashOut),balance:formatCurrency(x.balance)})),summary:[{label:"Business Cash on Hand",value:formatCurrency(businessCash)},{label:"Owner Cash / Distributed",value:formatCurrency(ownerCash)},{label:"Owner Distributions",value:formatCurrency(ownerDistributions)}]});
 
+  if (isLoading && !(desktop && localVaultOps?.balances && !navigator.onLine)) return <Skeleton className="h-32"/>;
+  if (isError && !(desktop && localVaultOps?.balances && !navigator.onLine)) return <div className="py-12 text-center text-destructive">Could not load the complete vault ledger. Refresh and try again; partial balances are not displayed.</div>;
   return <div><PageHeader title="Vault Users" description="Auditable business cash custody and owner distribution wallets" actions={<div className="flex flex-wrap gap-2"><Button variant="outline" size="sm" onClick={exportExcel}><FileSpreadsheet className="mr-1 h-4 w-4"/>Excel</Button><Button variant="outline" size="sm" onClick={printAll}><Printer className="mr-1 h-4 w-4"/>PDF</Button><Button size="sm" variant="secondary" onClick={openMovement}><ArrowRightLeft className="mr-1 h-4 w-4"/>Cash Movement</Button><Button size="sm" onClick={()=>setAddOpen(true)}><Plus className="mr-1 h-4 w-4"/>Add Vault User</Button></div>}/>
   <div className="mb-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-5">{[["Business Cash on Hand",businessCash],["Owner Cash / Distributed",ownerCash],["Owner Distributions",ownerDistributions],["Restaurant Receipts",totalReceipts],["Spent via Vault",totalSpent]].map(([l,v])=><Card key={String(l)}><CardContent className="pt-6"><p className="text-sm text-muted-foreground">{l}</p><p className="mt-1 text-xl font-bold">{formatCurrency(Number(v))}</p></CardContent></Card>)}</div>
   <Card className="p-4">{isLoading?<Skeleton className="h-32"/>:<Table><TableHeader><TableRow><TableHead>Name</TableHead><TableHead>Type</TableHead><TableHead className="text-right">Opening</TableHead><TableHead className="text-right">Top-ups</TableHead><TableHead className="text-right">Receipts</TableHead><TableHead className="text-right">Cash In</TableHead><TableHead className="text-right">Cash Out</TableHead><TableHead className="text-right">Business Spend</TableHead><TableHead className="text-right">Balance</TableHead><TableHead>Actions</TableHead></TableRow></TableHeader><TableBody>{rows.map(x=><TableRow key={x.id} className={!x.is_active?"opacity-60":""}><TableCell className="font-medium">{x.name}</TableCell><TableCell><Badge variant={x.vault_type==="owner_cash"?"outline":"secondary"}>{labelType(x.vault_type)}</Badge></TableCell>{[x.opening_balance,x.topup,x.received,x.cashIn,x.cashOut,x.spend,x.balance].map((v,i)=><TableCell key={i} className="text-right">{formatCurrency(v)}</TableCell>)}<TableCell className="whitespace-nowrap">{x.vault_type!=="owner_cash"&&x.is_active&&<Button variant="ghost" size="icon" title="External Top-up / Capital Added" onClick={()=>setTopOpen(x)}><HandCoins className="h-4 w-4"/></Button>}<Button variant="ghost" size="icon" asChild><Link to="/vault/$id" params={{id:x.id}}><Eye className="h-4 w-4"/></Link></Button><Button variant="ghost" size="icon" title={x.is_active?"Deactivate":"Reactivate"} onClick={()=>setToggleUser(x)}><Power className="h-4 w-4"/></Button></TableCell></TableRow>)}</TableBody></Table>}</Card>

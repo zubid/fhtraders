@@ -1,3 +1,4 @@
+import { fetchAllPages } from "./pagination";
 import { supabase } from "@/integrations/supabase/client";
 import { beginRestaurantPaymentAttempt, finishRestaurantPaymentAttempt, isDefinitePaymentRejection, type RestaurantPaymentInput } from "@/lib/restaurant-payment-attempt";
 
@@ -77,16 +78,7 @@ export type RestaurantReceipt = {
   sales?: { invoice_no: string } | null;
 };
 
-export async function fetchAllPages<T>(fetchPage: (from: number, to: number) => PromiseLike<{data: T[] | null; error: unknown}>): Promise<T[]> {
-  const rows: T[] = [];
-  const pageSize = 500;
-  for (let offset = 0; ; offset += pageSize) {
-    const {data, error} = await fetchPage(offset, offset + pageSize - 1);
-    if (error) throw error;
-    rows.push(...(data ?? []));
-    if (!data || data.length < pageSize) return rows;
-  }
-}
+export { fetchAllPages } from "./pagination";
 
 /** Payments are the actual receipt ledger; customer cash refunds reduce net receipts.
  * General/FIFO receipts continue to count after an invoice is voided.

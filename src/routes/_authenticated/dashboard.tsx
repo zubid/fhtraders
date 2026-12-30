@@ -44,7 +44,7 @@ function Dashboard() {
   });
   const lowCount = (products ?? []).filter((p: any) => ["low", "out"].includes(stockStatus(p.current_stock, p.reorder_level, p.max_stock_level))).length;
 
-  if (a.receivablesError) return <div className="py-12 text-center text-destructive">Could not load the complete receivables ledger. Please refresh and try again.</div>;
+  if (a.receivablesError) return <div className="py-12 text-center text-destructive">Could not load all financial records. Please refresh and try again.</div>;
 
   return (
     <div>
